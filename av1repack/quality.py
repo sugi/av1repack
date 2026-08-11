@@ -1,0 +1,100 @@
+"""VMAF measurement, chunked and ceiling-corrected.
+
+Two facts drive this module's shape.
+
+Memory: ffmpeg buffers a multi-input filtergraph in RAM whenever one side
+outruns the other, and libvmaf consumes far slower than a raw file feeds. A
+single call peaked at 19.2 GB on a 4K sample; thread_queue_size made no
+difference at any value. Seeking through the clip in bounded chunks is the only
+thing that caps it (4.4 GB measured).
+
+Scale: libvmaf 3.2.0 with model vmaf_v0.6.1 scores byte-identical input at
+97.4-100 depending on content, not 100. The ceiling is measured per clip and
+subtracted out so the thresholds mean what published VMAF thresholds mean.
+"""
+from __future__ import annotations
+
+import json
+import subprocess
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+
+CHUNK_BUDGET_BYTES = 2_000_000_000
+MIN_CHUNK_FRAMES = 24
+
+
+@dataclass(frozen=True)
+class Score:
+    mean: float
+    p5: float
+    frames: int
+
+
+def chunk_frames(width: int, height: int, budget: int = CHUNK_BUDGET_BYTES) -> int:
+    """Frames per VMAF pass. Both sides are held decoded, hence the factor of 2."""
+    per_frame = width * height * 3 // 2
+    return max(MIN_CHUNK_FRAMES, budget // (per_frame * 2))
+
+
+def _raw_input(ref, start: float, length: float) -> list[str]:
+    return ["-f", "rawvideo", "-pixel_format", "yuv420p",
+            "-video_size", f"{ref.width}x{ref.height}",
+            "-framerate", str(ref.fps), "-ss", str(start), "-t", str(length),
+            "-i", str(ref.path)]
+
+
+def _pool(values: list[float], frames: int) -> Score:
+    if not values:
+        return Score(mean=0.0, p5=0.0, frames=0)
+    ordered = sorted(values)
+    idx = min(len(ordered) - 1, int(len(ordered) * 0.05))
+    return Score(mean=sum(ordered) / len(ordered), p5=ordered[idx], frames=frames)
+
+
+def _run_chunks(ref, distorted_args, threads: int) -> Score:
+    step = chunk_frames(ref.width, ref.height)
+    scores: list[float] = []
+    with tempfile.TemporaryDirectory() as td:
+        index = 0
+        while index * step < ref.frames:
+            start = index * step / ref.fps
+            length = step / ref.fps
+            log = Path(td) / f"v{index}.json"
+            graph = (
+                f"[0:v]format=yuv420p,settb=AVTB,setpts=N/({ref.fps}*TB)[d];"
+                f"[1:v]format=yuv420p,settb=AVTB,setpts=N/({ref.fps}*TB)[r];"
+                f"[d][r]libvmaf=n_threads={threads}:log_fmt=json:log_path={log}"
+            )
+            proc = subprocess.run(
+                ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+                 *distorted_args(start, length), *_raw_input(ref, start, length),
+                 "-lavfi", graph, "-f", "null", "-"],
+                capture_output=True)
+            if proc.returncode != 0 or not log.exists():
+                raise RuntimeError(
+                    "vmaf chunk failed: "
+                    f"{proc.stderr.decode(errors='replace').strip()}")
+            data = json.loads(log.read_text())
+            scores += [f["metrics"]["vmaf"] for f in data["frames"]]
+            index += 1
+    return _pool(scores, len(scores))
+
+
+def measure_raw(distorted: Path, ref, threads: int = 6) -> Score:
+    def args(start, length):
+        return ["-ss", str(start), "-t", str(length), "-i", str(distorted)]
+    return _run_chunks(ref, args, threads)
+
+
+def measure_ceiling(ref, threads: int = 6) -> Score:
+    """The reference against itself: the highest score this content can reach."""
+    def args(start, length):
+        return _raw_input(ref, start, length)
+    return _run_chunks(ref, args, threads)
+
+
+def normalize(raw: Score, ceiling: Score) -> Score:
+    return Score(mean=raw.mean + (100.0 - ceiling.mean),
+                 p5=raw.p5 + (100.0 - ceiling.p5),
+                 frames=raw.frames)
