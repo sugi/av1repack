@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import argparse
 import logging
+import math
 import os
 import sys
 from pathlib import Path
 
-from .pipeline import Config, process
-from .state import DONE, ERROR, SKIPPED, Store
+from .pipeline import Config, is_dry_run_record, process
+from .state import DONE, ERROR, Store
 
 VIDEO_SUFFIXES = {".mp4", ".m4v", ".mkv", ".ts", ".flv", ".webm", ".avi",
                   ".wmv", ".mov"}
@@ -20,7 +21,11 @@ def find_candidates(root: Path, suffixes: set[str] = VIDEO_SUFFIXES,
                     excluded: set[Path] | None = None) -> list[Path]:
     excluded = excluded or set()
     candidates: list[Path] = []
-    for directory, dirnames, filenames in os.walk(root):
+
+    def raise_walk_error(error: OSError) -> None:
+        raise error
+
+    for directory, dirnames, filenames in os.walk(root, onerror=raise_walk_error):
         current = Path(directory)
         dirnames[:] = [name for name in dirnames
                         if (current / name).resolve() not in excluded]
@@ -36,6 +41,20 @@ def _nonnegative_int(value: str) -> int:
     return batch
 
 
+def _positive_int(value: str) -> int:
+    number = int(value)
+    if number <= 0:
+        raise argparse.ArgumentTypeError("must be greater than 0")
+    return number
+
+
+def _positive_float(value: str) -> float:
+    number = float(value)
+    if not math.isfinite(number) or number <= 0:
+        raise argparse.ArgumentTypeError("must be finite and greater than 0")
+    return number
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="av1repack",
@@ -48,20 +67,12 @@ def build_parser() -> argparse.ArgumentParser:
                         help="where replaced originals are moved")
     parser.add_argument("--workdir", type=Path, default=Path("work"),
                         help="scratch space; keep it off the media volume")
-    parser.add_argument("--min-vmaf", type=float, default=94.0,
-                        help="minimum normalized VMAF mean")
-    parser.add_argument("--min-p5", type=float, default=90.0,
-                        help="minimum normalized VMAF 5th percentile")
-    parser.add_argument("--max-percent", type=float, default=80.0,
-                        help="maximum output size as a percentage of input")
-    parser.add_argument("--segments", type=int, default=4,
+    parser.add_argument("--segments", type=_positive_int, default=4,
                         help="number of quality sample segments")
-    parser.add_argument("--seglen", type=float, default=5.0,
+    parser.add_argument("--seglen", type=_positive_float, default=5.0,
                         help="seconds in each quality sample segment")
-    parser.add_argument("--threads", type=int, default=6,
-                        help="encoder worker threads")
-    parser.add_argument("--preset", type=int, default=None,
-                        help="override the resolution-derived SVT-AV1 preset")
+    parser.add_argument("--threads", type=_positive_int, default=6,
+                        help="VMAF worker threads")
     parser.add_argument("--batch", type=_nonnegative_int, default=0,
                         help="stop after N files (0 = no limit)")
     parser.add_argument("--dry-run", action="store_true")
@@ -71,9 +82,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _is_terminal(path: Path, store: Store) -> bool:
     record = store.get(str(path))
-    return record is not None and not (
-        record.status == SKIPPED and record.note.startswith("dry run, predicted ")
-    )
+    return record is not None and not is_dry_run_record(record)
 
 
 def _descendant_exclusions(root: Path, retire: Path, workdir: Path) -> set[Path]:
@@ -101,17 +110,21 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     store = Store(args.state)
-    config = Config(floor_mean=args.min_vmaf, floor_p5=args.min_p5,
-                    max_percent=args.max_percent, segments=args.segments,
+    config = Config(floor_mean=94.0, floor_p5=90.0,
+                    max_percent=80.0, segments=args.segments,
                     seglen=args.seglen, workdir=args.workdir,
                     retire_dir=args.retire, threads=args.threads,
-                    dry_run=args.dry_run, preset_override=args.preset)
+                    dry_run=args.dry_run, preset_override=None)
 
     done_aliases = {Path(path).with_suffix(".m4v").resolve()
                     for path in store.done_paths()}
-    candidates = [path for path in find_candidates(args.root, excluded=excluded)
-                  if path.resolve() not in done_aliases
-                  and not _is_terminal(path, store)]
+    try:
+        candidates = [path for path in find_candidates(args.root, excluded=excluded)
+                      if path.resolve() not in done_aliases
+                      and not _is_terminal(path, store)]
+    except OSError as exc:
+        log.error("directory traversal failed under %s: %s", args.root, exc)
+        return 2
     if args.batch:
         candidates = candidates[:args.batch]
     log.info("%d file(s) to consider", len(candidates))

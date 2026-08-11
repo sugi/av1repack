@@ -8,7 +8,8 @@ from av1repack.pipeline import Config, process
 from av1repack.quality import Score
 from av1repack.reference import Reference
 from av1repack.search import SearchResult
-from av1repack.state import DONE, ERROR, SIZE_FAIL, SKIPPED, Record, Store
+from av1repack.state import (DONE, ERROR, QUALITY_FAIL, SIZE_FAIL, SKIPPED,
+                             Record, Store)
 from tests.conftest import make_clip
 
 
@@ -124,6 +125,27 @@ def test_missing_file_records_an_error(tmp_path):
     assert store.get(str(missing)) == rec
 
 
+@pytest.mark.parametrize("fixture_name", [
+    "vfr_clip", "equal_rate_vfr_clip", "multi_audio_clip",
+])
+def test_unsupported_media_is_rejected_before_sampling_or_encoding(
+        request, monkeypatch, tmp_path, fixture_name):
+    source = request.getfixturevalue(fixture_name)
+    store = Store(tmp_path / "s.jsonl")
+    monkeypatch.setattr(
+        pipeline, "build_reference",
+        lambda *args, **kwargs: pytest.fail("unsupported media was sampled"))
+    monkeypatch.setattr(
+        pipeline, "encode_full",
+        lambda *args, **kwargs: pytest.fail("unsupported media was encoded"))
+
+    rec = process(source, store, _config(tmp_path))
+
+    assert rec.status == ERROR
+    assert source.exists()
+    assert not (tmp_path / "work").exists()
+
+
 def test_workdir_is_emptied_afterwards(tmp_path):
     src = _make_media_clip(tmp_path, duration=4.0)
     store = Store(tmp_path / "s.jsonl")
@@ -182,6 +204,58 @@ def test_dry_run_record_does_not_block_later_dry_run_or_real_run(monkeypatch,
     assert third.status == DONE
     assert calls == {"search": 3, "encode": 1}
     assert len(store.path.read_text().splitlines()) == 3
+
+
+def test_dry_run_size_failure_is_nonterminal_and_real_run_retries(monkeypatch,
+                                                                   tmp_path):
+    source = _write_source(tmp_path, size=100)
+    store = Store(tmp_path / "s.jsonl")
+    calls = _stub_success(monkeypatch, source, source_bytes=100, sample_size=81,
+                          output_bytes=50)
+
+    dry = process(source, store, _config(tmp_path, dry_run=True))
+    real = process(source, store, _config(tmp_path))
+
+    assert dry.status == SKIPPED
+    assert dry.note.startswith("dry run, ")
+    assert real.status == SIZE_FAIL
+    assert calls == {"search": 2, "encode": 0}
+
+
+def test_dry_run_quality_failure_is_nonterminal_and_real_run_retries(
+        monkeypatch, tmp_path):
+    source = _write_source(tmp_path)
+    store = Store(tmp_path / "s.jsonl")
+    info = MediaInfo(path=source, vcodec="h264", width=320, height=240,
+                     fps=25.0, duration=4.0, sar="1:1", has_audio=False)
+    ceiling = Score(mean=100.0, p5=100.0, frames=100)
+    result = SearchResult(crf=None, size=None, score=None, probes=1,
+                          ceiling=ceiling, history=[])
+    calls = {"search": 0}
+
+    def fake_reference(got_info, dest, count, seglen):
+        dest.write_bytes(b"reference")
+        return Reference(path=dest, width=320, height=240, fps=25.0,
+                         frames=1, source_bytes=40, intervals=[(0.4, 1.0)])
+
+    def fake_search(*args, **kwargs):
+        calls["search"] += 1
+        return result
+
+    monkeypatch.setattr(pipeline, "probe", lambda path: info)
+    monkeypatch.setattr(pipeline, "build_reference", fake_reference)
+    monkeypatch.setattr(pipeline, "find_crf", fake_search)
+    monkeypatch.setattr(
+        pipeline, "encode_full",
+        lambda *args, **kwargs: pytest.fail("quality failure encoded full media"))
+
+    dry = process(source, store, _config(tmp_path, dry_run=True))
+    real = process(source, store, _config(tmp_path))
+
+    assert dry.status == SKIPPED
+    assert dry.note.startswith("dry run, ")
+    assert real.status == QUALITY_FAIL
+    assert calls["search"] == 2
 
 
 def test_existing_non_dry_run_record_is_returned_without_append(monkeypatch,
@@ -275,6 +349,33 @@ def test_injected_pipeline_error_removes_all_per_file_work(monkeypatch, tmp_path
     assert not any((tmp_path / "work").iterdir())
 
 
+def test_work_identifier_is_stable_and_file_specific():
+    assert hasattr(pipeline, "_work_identifier")
+    assert pipeline._work_identifier("/a.mp4") == (
+        "b6669ba0aa415c2ac5296eab6bddae0f89707da898b68eded1638c514803c196")
+    assert pipeline._work_identifier("/a.mp4") != pipeline._work_identifier("/b.mp4")
+
+
+def test_cleanup_failure_after_writeback_is_visible_without_changing_done(
+        monkeypatch, caplog, tmp_path):
+    source = _write_source(tmp_path)
+    store = Store(tmp_path / "s.jsonl")
+    _stub_success(monkeypatch, source)
+
+    def fail_cleanup(path, ignore_errors=False):
+        raise OSError("cleanup denied")
+
+    monkeypatch.setattr(pipeline.shutil, "rmtree", fail_cleanup)
+
+    rec = process(source, store, _config(tmp_path))
+
+    assert rec.status == DONE
+    assert store.get(str(source)).status == DONE
+    assert source.with_suffix(".m4v").exists()
+    assert "cleanup denied" in caplog.text
+    assert pipeline._work_identifier(str(source)) in caplog.text
+
+
 def test_writeback_retires_before_placing_encoded_file(monkeypatch, tmp_path):
     source = _write_source(tmp_path)
     store = Store(tmp_path / "s.jsonl")
@@ -294,18 +395,18 @@ def test_writeback_retires_before_placing_encoded_file(monkeypatch, tmp_path):
     assert events == ["retire", "place"]
 
 
-def test_size_gates_accept_exact_sample_and_container_boundaries(monkeypatch,
-                                                                 tmp_path):
+def test_size_gates_accept_exact_eighty_percent_boundaries(monkeypatch,
+                                                            tmp_path):
     source = _write_source(tmp_path, size=100)
     store = Store(tmp_path / "s.jsonl")
-    _stub_success(monkeypatch, source, source_bytes=40, sample_size=20,
-                  output_bytes=50)
+    _stub_success(monkeypatch, source, source_bytes=40, sample_size=32,
+                  output_bytes=80)
 
-    rec = process(source, store, _config(tmp_path, max_percent=50.0))
+    rec = process(source, store, _config(tmp_path, max_percent=80.0))
 
     assert rec.status == DONE
     assert rec.orig_bytes == 100
-    assert rec.new_bytes == 50
+    assert rec.new_bytes == 80
 
 
 def test_sample_gate_uses_encoded_sample_over_source_video_bytes(monkeypatch,

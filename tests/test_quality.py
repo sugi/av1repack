@@ -2,6 +2,7 @@ import subprocess
 
 import pytest
 
+import av1repack.quality as quality
 from av1repack.ffprobe import probe
 from av1repack.quality import (Score, chunk_frames, measure_ceiling, measure_raw,
                                normalize)
@@ -41,6 +42,32 @@ def test_ceiling_is_below_100_but_close(ref):
 def test_measure_covers_every_frame(ref, tmp_path):
     enc = _encode(ref, 40, tmp_path / "e.mkv")
     assert measure_raw(enc, ref).frames == ref.frames
+
+
+def test_forced_multi_chunk_raw_and_ceiling_cover_every_frame(monkeypatch, ref,
+                                                               tmp_path):
+    enc = _encode(ref, 40, tmp_path / "e.mkv")
+    real_run = subprocess.run
+    calls = []
+
+    def recording_run(*args, **kwargs):
+        calls.append(args[0])
+        return real_run(*args, **kwargs)
+
+    monkeypatch.setattr(quality, "chunk_frames", lambda width, height: 20)
+    monkeypatch.setattr(quality.subprocess, "run", recording_run)
+
+    raw = measure_raw(enc, ref)
+    raw_chunks = len(calls)
+    calls.clear()
+    ceiling = measure_ceiling(ref)
+    ceiling_chunks = len(calls)
+
+    assert ref.frames > 40
+    assert raw_chunks >= 3
+    assert ceiling_chunks >= 3
+    assert raw.frames == ref.frames
+    assert ceiling.frames == ref.frames
 
 
 def test_higher_crf_scores_lower(ref, tmp_path):

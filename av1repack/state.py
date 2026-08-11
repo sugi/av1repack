@@ -52,8 +52,15 @@ class Store:
                 continue          # a partial final line from a hard kill
 
     def put(self, record: Record) -> None:
-        with open(self.path, "a") as fh:
-            fh.write(json.dumps(asdict(record), ensure_ascii=False) + "\n")
+        payload = (json.dumps(asdict(record), ensure_ascii=False) + "\n").encode()
+        with open(self.path, "a+b") as fh:
+            fh.seek(0, 2)
+            if fh.tell() > 0:
+                fh.seek(-1, 2)
+                if fh.read(1) != b"\n":
+                    fh.seek(0, 2)
+                    fh.write(b"\n")
+            fh.write(payload)
         self._records[record.path] = record
 
     def get(self, path: str) -> Record | None:

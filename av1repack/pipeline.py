@@ -4,6 +4,9 @@ Writeback assumes a single writer for each destination path.
 """
 from __future__ import annotations
 
+import hashlib
+import logging
+import os
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,6 +17,9 @@ from .reference import build_reference
 from .search import find_crf
 from .state import (DONE, ERROR, QUALITY_FAIL, SIZE_FAIL, SKIPPED, Record,
                     Store)
+
+DRY_RUN_PREFIX = "dry run, "
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -41,6 +47,15 @@ def _retire(source: Path, retire_dir: Path) -> Path:
     return target
 
 
+def _work_identifier(key: str) -> str:
+    return hashlib.sha256(os.fsencode(key)).hexdigest()
+
+
+def is_dry_run_record(record: Record | None) -> bool:
+    return (record is not None and record.status == SKIPPED
+            and record.note.startswith(DRY_RUN_PREFIX))
+
+
 def _process_file(path: Path, key: str, config: Config) -> Record:
     info = probe(path)
     if info.vcodec == "av1":
@@ -51,7 +66,7 @@ def _process_file(path: Path, key: str, config: Config) -> Record:
         return Record(path=key, status=ERROR,
                       note=f"destination exists: {destination}")
 
-    work = Path(config.workdir) / f"{abs(hash(key)):x}"
+    work = Path(config.workdir) / _work_identifier(key)
     try:
         work.mkdir(parents=True, exist_ok=True)
         preset = config.preset_override or preset_for(info.width, info.height)
@@ -61,22 +76,28 @@ def _process_file(path: Path, key: str, config: Config) -> Record:
                           workdir=work, threads=config.threads)
 
         if result.crf is None:
-            return Record(path=key, status=QUALITY_FAIL,
+            status = SKIPPED if config.dry_run else QUALITY_FAIL
+            prefix = DRY_RUN_PREFIX if config.dry_run else ""
+            return Record(path=key, status=status,
                           orig_bytes=ref.source_bytes,
-                          note="no crf met the quality floor")
+                          note=f"{prefix}no crf met the quality floor")
 
         predicted = result.size / ref.source_bytes * 100.0
         if predicted > config.max_percent:
-            return Record(path=key, status=SIZE_FAIL, crf=result.crf,
+            status = SKIPPED if config.dry_run else SIZE_FAIL
+            prefix = DRY_RUN_PREFIX if config.dry_run else ""
+            suffix = " (over size limit)" if config.dry_run else ""
+            return Record(path=key, status=status, crf=result.crf,
                           orig_bytes=ref.source_bytes, new_bytes=result.size,
                           vmaf_mean=result.score.mean, vmaf_p5=result.score.p5,
-                          note=f"sample predicts {predicted:.1f}% of source")
+                          note=f"{prefix}sample predicts {predicted:.1f}% "
+                               f"of source{suffix}")
 
         if config.dry_run:
             return Record(path=key, status=SKIPPED, crf=result.crf,
                           orig_bytes=ref.source_bytes, new_bytes=result.size,
                           vmaf_mean=result.score.mean, vmaf_p5=result.score.p5,
-                          note=f"dry run, predicted {predicted:.1f}%")
+                          note=f"{DRY_RUN_PREFIX}predicted {predicted:.1f}%")
 
         ref.path.unlink(missing_ok=True)      # freed before the full encode
         encoded = encode_full(info, result.crf, work / "full.mkv", preset)
@@ -99,15 +120,19 @@ def _process_file(path: Path, key: str, config: Config) -> Record:
                       vmaf_mean=result.score.mean, vmaf_p5=result.score.p5,
                       note=f"retired to {retired}")
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        try:
+            shutil.rmtree(work)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            log.warning("failed to remove work directory %s: %s", work, exc)
 
 
 def process(path: Path, store: Store, config: Config) -> Record:
     path = Path(path)
     key = str(path)
     existing = store.get(key)
-    is_dry_run = (existing is not None and existing.status == SKIPPED
-                  and existing.note.startswith("dry run, predicted "))
+    is_dry_run = is_dry_run_record(existing)
     if existing is not None and not is_dry_run:
         return existing
 
@@ -116,8 +141,7 @@ def process(path: Path, store: Store, config: Config) -> Record:
     except FfprobeError as exc:
         record = Record(path=key, status=ERROR, note=str(exc))
     except Exception as exc:
-        # One bad file must not stop a batch; the reason is recorded so a later
-        # run can be told to retry it.
+        # One bad file must not stop a batch; retain the reason for recovery.
         record = Record(path=key, status=ERROR,
                         note=f"{type(exc).__name__}: {exc}")
 

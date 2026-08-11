@@ -1,5 +1,10 @@
+import json
+import subprocess
+from types import SimpleNamespace
+
 import pytest
 
+import av1repack.encoder as encoder
 from av1repack.encoder import EncodeError, encode_full, encode_sample, preset_for
 from av1repack.ffprobe import probe
 from av1repack.reference import build_reference
@@ -30,6 +35,30 @@ def test_encode_sample_is_smaller_at_higher_crf(tmp_path):
     assert high < low
 
 
+def test_sample_encode_command_keeps_fixed_measured_settings(monkeypatch,
+                                                              tmp_path):
+    calls = []
+    ref = SimpleNamespace(path=tmp_path / "ref.yuv", width=320, height=240,
+                          fps=25.0)
+    monkeypatch.setattr(encoder, "_run",
+                        lambda args, what: calls.append((args, what)))
+
+    encode_sample(ref, crf=37, dest=tmp_path / "sample.mkv", preset=4)
+
+    args, _ = calls[0]
+    assert args[0:2] == ["ffmpeg", "-nostdin"]
+    assert args[args.index("-vf") + 1] == "format=yuv420p10le"
+    assert args[args.index("-c:v") + 1] == "libsvtav1"
+    assert args[args.index("-preset") + 1] == "4"
+    assert args[args.index("-crf") + 1] == "37"
+    assert args[args.index("-g") + 1] == "300"
+    command = " ".join(args)
+    assert "scale" not in command
+    assert "qsv" not in command.lower()
+    assert "-tune" not in args
+    assert "-svtav1-params" not in args
+
+
 def test_encode_full_preserves_geometry_and_converts_audio(tmp_path):
     src = make_clip(tmp_path / "src.mp4", size="320x240", duration=2.0, audio=True)
     info = probe(src)
@@ -38,7 +67,55 @@ def test_encode_full_preserves_geometry_and_converts_audio(tmp_path):
     assert got.vcodec == "av1"
     assert (got.width, got.height) == (info.width, info.height)
     assert got.fps == pytest.approx(info.fps, abs=0.01)
+    assert got.sar == info.sar
     assert got.has_audio is True
+    streams = json.loads(subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries",
+         "stream=codec_type,codec_name,pix_fmt", "-of", "json", str(out)],
+        check=True, capture_output=True, text=True).stdout)["streams"]
+    video = next(stream for stream in streams if stream["codec_type"] == "video")
+    audio = next(stream for stream in streams if stream["codec_type"] == "audio")
+    assert video["pix_fmt"] == "yuv420p10le"
+    assert audio["codec_name"] == "opus"
+
+
+def test_encode_full_preserves_rotation_and_coded_properties(rotated_clip,
+                                                              tmp_path):
+    info = probe(rotated_clip)
+    out = encode_full(info, crf=45, dest=tmp_path / "rotated.mkv", preset=10)
+    got = probe(out)
+
+    assert (got.width, got.height) == (info.width, info.height)
+    assert got.sar == info.sar
+    assert got.fps == pytest.approx(info.fps, abs=0.01)
+    assert got.rotation == pytest.approx(info.rotation)
+
+
+def test_full_encode_command_keeps_fixed_settings_without_scale_or_retime(
+        monkeypatch, clip_with_audio, tmp_path):
+    calls = []
+    monkeypatch.setattr(encoder, "_run",
+                        lambda args, what: calls.append((args, what)))
+
+    encode_full(probe(clip_with_audio), crf=37, dest=tmp_path / "out.mkv",
+                preset=4)
+
+    args, _ = calls[0]
+    assert args[:6] == ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel",
+                        "error", "-y"]
+    assert args[args.index("-c:v") + 1] == "libsvtav1"
+    assert args[args.index("-preset") + 1] == "4"
+    assert args[args.index("-crf") + 1] == "37"
+    assert args[args.index("-g") + 1] == "300"
+    assert args[args.index("-c:a") + 1] == "libopus"
+    assert args[args.index("-b:a") + 1] == "128k"
+    assert "-noautorotate" in args
+    command = " ".join(args)
+    assert "scale" not in command
+    assert "fps=" not in command
+    assert "qsv" not in command.lower()
+    assert "-tune" not in args
+    assert "-svtav1-params" not in args
 
 
 def test_encode_full_without_audio_stays_silent(tmp_path):

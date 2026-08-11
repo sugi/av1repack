@@ -58,3 +58,18 @@ def test_corrupt_line_is_ignored(tmp_path):
     with open(path, "a") as fh:
         fh.write("{not json\n")
     assert "/a.mp4" in Store(path)
+
+
+def test_put_separates_an_unterminated_corrupt_tail(tmp_path):
+    path = tmp_path / "s.jsonl"
+    Store(path).put(_rec("/earlier.mp4"))
+    with open(path, "ab") as fh:
+        fh.write(b'{"path":"/torn.mp4"')
+
+    store = Store(path)
+    store.put(_rec("/new.mp4"))
+    reopened = Store(path)
+
+    assert reopened.get("/earlier.mp4").status == DONE
+    assert reopened.get("/new.mp4").status == DONE
+    assert reopened.get("/torn.mp4") is None

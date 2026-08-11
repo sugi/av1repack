@@ -1,8 +1,11 @@
 """ffprobe wrappers. Every value the pipeline branches on comes from here."""
 from __future__ import annotations
 
+import json
+import math
 import subprocess
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from pathlib import Path
 
@@ -21,6 +24,8 @@ class MediaInfo:
     duration: float
     sar: str
     has_audio: bool
+    start_time: float = 0.0
+    rotation: float = 0.0
 
     @property
     def pixels(self) -> int:
@@ -35,46 +40,241 @@ def _ffprobe(args: list[str]) -> str:
     return proc.stdout
 
 
-def _rate(text: str) -> float:
-    text = text.strip()
-    if not text or text == "0/0":
-        return 0.0
-    return float(Fraction(text))
+def _json(args: list[str], path: Path) -> dict:
+    try:
+        data = json.loads(_ffprobe(args))
+    except json.JSONDecodeError as exc:
+        raise FfprobeError(f"invalid ffprobe JSON for {path}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise FfprobeError(f"invalid ffprobe JSON for {path}: expected object")
+    return data
+
+
+def _rate(value, field: str, path: Path) -> Fraction:
+    try:
+        rate = Fraction(str(value))
+    except (ValueError, ZeroDivisionError) as exc:
+        raise FfprobeError(f"invalid {field} for {path}: {value!r}") from exc
+    if rate <= 0:
+        raise FfprobeError(f"invalid {field} for {path}: {value!r}")
+    return rate
+
+
+def _positive_int(value, field: str, path: Path) -> int:
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError) as exc:
+        raise FfprobeError(f"invalid {field} for {path}: {value!r}") from exc
+    if parsed <= 0:
+        raise FfprobeError(f"invalid {field} for {path}: {value!r}")
+    return parsed
+
+
+def _finite_float(value, field: str, path: Path) -> float:
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError) as exc:
+        raise FfprobeError(f"invalid {field} for {path}: {value!r}") from exc
+    if not math.isfinite(parsed):
+        raise FfprobeError(f"invalid {field} for {path}: {value!r}")
+    return parsed
+
+
+def _duration(video: dict, container: dict, path: Path) -> float:
+    for value in (video.get("duration"), container.get("duration")):
+        try:
+            duration = float(value)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(duration) and duration > 0:
+            return duration
+    raise FfprobeError(f"invalid duration for {path}")
+
+
+def _sar(value, path: Path) -> str:
+    if value in (None, "", "N/A", "0:1"):
+        return "1:1"
+    text = str(value)
+    try:
+        numerator, denominator = (int(part) for part in text.split(":"))
+    except (TypeError, ValueError) as exc:
+        raise FfprobeError(f"invalid sample_aspect_ratio for {path}: {value!r}") from exc
+    if numerator <= 0 or denominator <= 0:
+        raise FfprobeError(f"invalid sample_aspect_ratio for {path}: {value!r}")
+    return f"{numerator}:{denominator}"
+
+
+def _topology(streams: list[dict], path: Path) -> tuple[dict, list[dict]]:
+    if any(not isinstance(stream, dict) for stream in streams):
+        raise FfprobeError(f"invalid stream metadata for {path}")
+    if any(not isinstance(stream.get("disposition", {}), dict)
+           for stream in streams):
+        raise FfprobeError(f"invalid stream disposition metadata for {path}")
+    videos = [stream for stream in streams if stream.get("codec_type") == "video"]
+    real_videos = [stream for stream in videos
+                   if not stream.get("disposition", {}).get("attached_pic", 0)]
+    audio = [stream for stream in streams if stream.get("codec_type") == "audio"]
+    unsupported = [stream for stream in streams
+                   if stream.get("codec_type") not in {"video", "audio"}]
+    if len(videos) != 1 or len(real_videos) != 1 or len(audio) > 1 or unsupported:
+        layout = ", ".join(
+            f"{stream.get('index', '?')}:{stream.get('codec_type', 'unknown')}"
+            f"/{stream.get('codec_name', 'unknown')}"
+            f"{' attached_pic' if stream.get('disposition', {}).get('attached_pic', 0) else ''}"
+            for stream in streams)
+        raise FfprobeError(
+            "unsupported stream topology for "
+            f"{path}: require one video, at most one audio, and no other "
+            f"content streams; found [{layout}]")
+    return real_videos[0], audio
+
+
+def _validate_cfr_cadence(path: Path, rate: Fraction,
+                          time_base: Fraction) -> None:
+    data = _json(["-select_streams", "v:0", "-show_packets",
+                  "-show_entries", "packet=pts", "-of", "json", str(path)],
+                 path)
+    packets = data.get("packets")
+    if not isinstance(packets, list) or not packets:
+        raise FfprobeError(f"cannot establish constant frame rate for {path}")
+    try:
+        timestamps = sorted(int(packet["pts"]) for packet in packets
+                            if isinstance(packet, dict))
+    except (KeyError, TypeError, ValueError) as exc:
+        raise FfprobeError(f"invalid packet timestamps for {path}") from exc
+    if len(timestamps) != len(packets):
+        raise FfprobeError(f"invalid packet timestamps for {path}")
+
+    expected_delta = Fraction(1, 1) / rate / time_base
+    for previous, current in zip(timestamps, timestamps[1:]):
+        delta = current - previous
+        if delta <= 0 or abs(Fraction(delta, 1) - expected_delta) > 1:
+            raise FfprobeError(
+                f"variable frame rate is unsupported for {path}: packet "
+                f"cadence delta={delta}, expected={expected_delta} time-base ticks")
 
 
 def probe(path: Path) -> MediaInfo:
     path = Path(path)
     if not path.exists():
         raise FfprobeError(f"no such file: {path}")
-    out = _ffprobe(["-select_streams", "v:0", "-show_entries",
-                    "stream=codec_name,width,height,r_frame_rate,sample_aspect_ratio",
-                    "-of", "default=nw=1:nk=1", str(path)]).splitlines()
-    if len(out) < 5:
+    data = _json([
+        "-show_entries",
+        "format=duration:stream=index,codec_type,codec_name,width,height,"
+        "r_frame_rate,avg_frame_rate,time_base,sample_aspect_ratio,start_time,"
+        "duration:"
+        "stream_disposition:stream_side_data=rotation",
+        "-of", "json", str(path),
+    ], path)
+    streams = data.get("streams")
+    if not isinstance(streams, list):
+        raise FfprobeError(f"invalid stream metadata for {path}")
+    video, audio = _topology(streams, path)
+
+    codec = video.get("codec_name")
+    if not isinstance(codec, str) or not codec or codec == "N/A":
+        raise FfprobeError(f"invalid codec_name for {path}: {codec!r}")
+    width = _positive_int(video.get("width"), "width", path)
+    height = _positive_int(video.get("height"), "height", path)
+    nominal_rate = _rate(video.get("r_frame_rate"), "r_frame_rate", path)
+    average_value = video.get("avg_frame_rate")
+    try:
+        average_rate = _rate(average_value, "avg_frame_rate", path)
+    except FfprobeError as exc:
+        raise FfprobeError(
+            f"variable frame rate is unsupported for {path}: "
+            f"r_frame_rate={nominal_rate}, avg_frame_rate={average_value!r}") from exc
+    if nominal_rate != average_rate:
+        raise FfprobeError(
+            f"variable frame rate is unsupported for {path}: "
+            f"r_frame_rate={nominal_rate}, avg_frame_rate={average_rate}")
+    time_base = _rate(video.get("time_base"), "time_base", path)
+
+    start_value = video.get("start_time")
+    start_time = 0.0 if start_value in (None, "", "N/A") else _finite_float(
+        start_value, "start_time", path)
+    rotation = 0.0
+    side_data = video.get("side_data_list", [])
+    if not isinstance(side_data, list):
+        raise FfprobeError(f"invalid rotation side data for {path}")
+    for entry in side_data:
+        if isinstance(entry, dict) and entry.get("rotation") not in (None, "N/A"):
+            rotation = _finite_float(entry["rotation"], "rotation", path)
+            break
+
+    container = data.get("format")
+    if not isinstance(container, dict):
+        container = {}
+    duration = _duration(video, container, path)
+    sar = _sar(video.get("sample_aspect_ratio"), path)
+    _validate_cfr_cadence(path, nominal_rate, time_base)
+    return MediaInfo(path=path, vcodec=codec, width=width, height=height,
+                     fps=float(nominal_rate),
+                     duration=duration, sar=sar,
+                     has_audio=bool(audio), start_time=start_time,
+                     rotation=rotation)
+
+
+def _stream_start_time(path: Path) -> float:
+    data = _json(["-select_streams", "v:0", "-show_entries",
+                  "stream=start_time", "-of", "json", str(path)], path)
+    streams = data.get("streams")
+    if not isinstance(streams, list) or len(streams) != 1:
         raise FfprobeError(f"no video stream: {path}")
-    codec, width, height, rate, sar = (s.strip() for s in out[:5])
-    if ":" in rate and "/" in sar:
-        rate, sar = sar, rate
-    duration = _ffprobe(["-show_entries", "format=duration",
-                         "-of", "default=nw=1:nk=1", str(path)]).strip()
-    audio = _ffprobe(["-select_streams", "a:0", "-show_entries",
-                      "stream=codec_name", "-of", "default=nw=1:nk=1",
-                      str(path)]).strip()
-    return MediaInfo(path=path, vcodec=codec, width=int(width), height=int(height),
-                     fps=_rate(rate), duration=float(duration or 0.0),
-                     sar=sar or "1:1", has_audio=bool(audio))
+    value = streams[0].get("start_time")
+    if value in (None, "", "N/A"):
+        return 0.0
+    return _finite_float(value, "start_time", path)
 
 
-def video_bytes(path: Path, intervals: list[tuple[float, float]]) -> int:
-    """Bytes the source spends on video across the given (start, length) ranges.
+def _decimal(value, field: str, path: Path) -> Decimal:
+    try:
+        parsed = Decimal(str(value))
+    except (InvalidOperation, ValueError) as exc:
+        raise FfprobeError(f"invalid {field} for {path}: {value!r}") from exc
+    if not parsed.is_finite():
+        raise FfprobeError(f"invalid {field} for {path}: {value!r}")
+    return parsed
 
-    This is the denominator for the size test, so it must count the video
-    stream only -- container and audio overhead would flatter the result.
-    """
-    total = 0
+
+def video_bytes(path: Path, intervals: list[tuple[float, float]], *,
+                start_time: float | None = None) -> int:
+    """Return video packet bytes whose timestamps fall in the logical ranges."""
+    path = Path(path)
+    origin = _decimal(_stream_start_time(path) if start_time is None else start_time,
+                      "start_time", path)
+    requested = []
     for start, length in intervals:
-        out = _ffprobe(["-select_streams", "v:0",
-                        "-read_intervals", f"{start}%+{length}",
-                        "-show_entries", "packet=size",
-                        "-of", "default=nw=1:nk=1", str(path)])
-        total += sum(int(line) for line in out.split() if line.strip().isdigit())
-    return total
+        absolute_start = origin + _decimal(start, "interval start", path)
+        absolute_end = absolute_start + _decimal(length, "interval length", path)
+        if absolute_end <= absolute_start:
+            raise FfprobeError(f"invalid packet interval for {path}: {(start, length)}")
+        requested.append((absolute_start, absolute_end))
+
+    data = _json(["-select_streams", "v:0", "-show_packets",
+                  "-show_entries", "packet=pts_time,dts_time,size",
+                  "-of", "json", str(path)], path)
+    packets = data.get("packets")
+    if not isinstance(packets, list):
+        raise FfprobeError(f"invalid packet metadata for {path}")
+
+    parsed_packets: list[tuple[Decimal, int]] = []
+    for packet in packets:
+        if not isinstance(packet, dict):
+            raise FfprobeError(f"invalid packet metadata for {path}")
+        timestamp = packet.get("pts_time")
+        if timestamp in (None, "", "N/A"):
+            # DTS is the only usable clock when a demuxer omits packet PTS.
+            timestamp = packet.get("dts_time")
+        pts = _decimal(timestamp, "packet timestamp", path)
+        try:
+            size = int(packet.get("size"))
+        except (TypeError, ValueError) as exc:
+            raise FfprobeError(f"invalid packet size for {path}: {packet.get('size')!r}") from exc
+        if size < 0:
+            raise FfprobeError(f"invalid packet size for {path}: {size}")
+        parsed_packets.append((pts, size))
+
+    return sum(size for absolute_start, absolute_end in requested
+               for pts, size in parsed_packets
+               if absolute_start <= pts < absolute_end)

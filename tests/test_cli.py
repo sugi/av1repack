@@ -25,19 +25,49 @@ def test_find_candidates_is_sorted_for_stable_batching(tmp_path):
     assert names == sorted(names)
 
 
-def test_parser_defaults_match_the_design():
+def test_parser_defaults_match_the_sampling_design():
     args = build_parser().parse_args(["--root", "/x"])
 
-    assert args.min_vmaf == 94.0
-    assert args.min_p5 == 90.0
-    assert args.max_percent == 80.0
     assert args.segments == 4
     assert args.seglen == 5.0
     assert args.threads == 6
 
 
 def test_parser_help_displays_defaults():
-    assert "default: 6" in build_parser().format_help()
+    help_text = build_parser().format_help()
+    assert "default: 6" in help_text
+    assert "VMAF worker threads" in help_text
+
+
+@pytest.mark.parametrize("flag,value", [
+    ("--min-vmaf", "60"),
+    ("--min-p5", "50"),
+    ("--max-percent", "100"),
+    ("--preset", "10"),
+])
+def test_parser_rejects_removed_policy_overrides(flag, value):
+    with pytest.raises(SystemExit) as error:
+        build_parser().parse_args(["--root", "/x", flag, value])
+
+    assert error.value.code == 2
+
+
+@pytest.mark.parametrize("flag,value", [
+    ("--segments", "0"),
+    ("--segments", "-1"),
+    ("--seglen", "0"),
+    ("--seglen", "-1"),
+    ("--seglen", "nan"),
+    ("--seglen", "inf"),
+    ("--seglen", "-inf"),
+    ("--threads", "0"),
+    ("--threads", "-1"),
+])
+def test_parser_rejects_invalid_sampling_numbers(flag, value):
+    with pytest.raises(SystemExit) as error:
+        build_parser().parse_args(["--root", "/x", flag, value])
+
+    assert error.value.code == 2
 
 
 def test_parser_rejects_negative_batch():
@@ -47,47 +77,76 @@ def test_parser_rejects_negative_batch():
     assert error.value.code == 2
 
 
-def test_main_dry_run_records_without_touching_files(tmp_path):
+def test_main_dry_run_uses_binding_policy_without_touching_files(monkeypatch,
+                                                                 tmp_path):
     media = tmp_path / "media"
     media.mkdir()
-    src = make_clip(media / "v.mp4", size="320x240", duration=4.0)
+    src = media / "v.mp4"
+    src.write_bytes(b"source")
     state = tmp_path / "s.jsonl"
+    seen = []
+
+    def fake_process(path, store, config):
+        seen.append(config)
+        record = Record(path=str(path), status=SKIPPED,
+                        note="dry run, predicted 50.0%")
+        store.put(record)
+        return record
+
+    monkeypatch.setattr("av1repack.cli.process", fake_process)
 
     code = main(["--root", str(media), "--state", str(state),
                  "--retire", str(tmp_path / "ret"),
                  "--workdir", str(tmp_path / "w"),
-                 "--min-vmaf", "60", "--min-p5", "50",
                  "--segments", "2", "--seglen", "1",
-                 "--preset", "10", "--dry-run"])
+                 "--threads", "3", "--dry-run"])
 
     assert code == 0
     assert src.exists()
     assert Store(state).get(str(src)) is not None
+    assert len(seen) == 1
+    assert seen[0].floor_mean == 94.0
+    assert seen[0].floor_p5 == 90.0
+    assert seen[0].max_percent == 80.0
+    assert seen[0].preset_override is None
+    assert (seen[0].segments, seen[0].seglen, seen[0].threads) == (2, 1.0, 3)
 
 
-def test_main_honours_the_batch_limit(tmp_path):
+def test_main_honours_the_batch_limit(monkeypatch, tmp_path):
     media = tmp_path / "media"
     media.mkdir()
     for name in ("a.mp4", "b.mp4", "c.mp4"):
-        make_clip(media / name, size="320x240", duration=4.0)
+        (media / name).write_bytes(b"source")
     state = tmp_path / "s.jsonl"
+
+    def fake_process(path, store, config):
+        record = Record(path=str(path), status=DONE, note="handled")
+        store.put(record)
+        return record
+
+    monkeypatch.setattr("av1repack.cli.process", fake_process)
 
     main(["--root", str(media), "--state", str(state),
           "--retire", str(tmp_path / "ret"), "--workdir", str(tmp_path / "w"),
-          "--min-vmaf", "60", "--min-p5", "50", "--segments", "2",
-          "--seglen", "1", "--preset", "10", "--dry-run", "--batch", "2"])
+          "--segments", "2", "--seglen", "1", "--batch", "2"])
 
     assert sum(Store(state).summary().values()) == 2
 
 
-def test_main_reprocesses_a_persisted_dry_run_record(monkeypatch, tmp_path):
+@pytest.mark.parametrize("note", [
+    "dry run, predicted 42.0%",
+    "dry run, no crf met the quality floor",
+    "dry run, sample predicts 82.0% of source (over size limit)",
+])
+def test_main_reprocesses_a_persisted_dry_run_record(monkeypatch, tmp_path,
+                                                      note):
     media = tmp_path / "media"
     media.mkdir()
     source = media / "v.mp4"
     source.write_bytes(b"source")
     state = tmp_path / "s.jsonl"
     Store(state).put(Record(path=str(source), status=SKIPPED,
-                            note="dry run, predicted 42.0%"))
+                            note=note))
 
     def fake_process(path, store, config):
         record = Record(path=str(path), status=DONE, crf=30, orig_bytes=100,
@@ -247,3 +306,21 @@ def test_main_returns_one_for_a_prior_error_after_processing(monkeypatch, tmp_pa
 
     assert main(["--root", str(media), "--state", str(state)]) == 1
     assert Store(state).get(str(source)).note == "handled"
+
+
+def test_main_returns_two_when_directory_traversal_fails(monkeypatch, tmp_path):
+    media = tmp_path / "media"
+    media.mkdir()
+
+    def failing_walk(root, onerror=None):
+        yield str(root), [], []
+        assert onerror is not None
+        onerror(PermissionError(13, "permission denied", str(media / "closed")))
+
+    monkeypatch.setattr("av1repack.cli.os.walk", failing_walk)
+    monkeypatch.setattr(
+        "av1repack.cli.process",
+        lambda *args, **kwargs: pytest.fail("partial traversal was processed"))
+
+    assert main(["--root", str(media),
+                 "--state", str(tmp_path / "s.jsonl")]) == 2

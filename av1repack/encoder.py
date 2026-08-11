@@ -50,7 +50,7 @@ def encode_full(info: MediaInfo, crf: int, dest: Path, preset: int,
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     args = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
-            "-i", str(info.path), "-map", "0:v:0",
+            "-noautorotate", "-i", str(info.path), "-map", "0:v:0",
             "-vf", "format=yuv420p10le",
             "-c:v", "libsvtav1", "-preset", str(preset), "-crf", str(crf), "-g", "300"]
     if info.has_audio:

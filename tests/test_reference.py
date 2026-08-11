@@ -1,3 +1,5 @@
+import subprocess
+
 import pytest
 
 from av1repack.ffprobe import probe
@@ -44,3 +46,23 @@ def test_build_reference_is_reused_when_it_already_exists(tmp_path):
     second = build_reference(info, tmp_path / "ref.yuv", count=2, seglen=1.0)
     assert second.path.stat().st_mtime_ns == mtime
     assert second.frames == first.frames
+
+
+def test_rotated_reference_uses_non_autorotated_coded_geometry(rotated_clip,
+                                                                tmp_path):
+    info = probe(rotated_clip)
+    ref = build_reference(info, tmp_path / "ref.yuv", count=1, seglen=1.0)
+    expected = tmp_path / "expected.yuv"
+    start, length = ref.intervals[0]
+    subprocess.run(
+        ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+         "-noautorotate", "-ss", str(start), "-t", str(length), "-i",
+         str(rotated_clip), "-an", "-sn", "-dn",
+         "-vf", f"fps={info.fps},format=yuv420p", "-f", "rawvideo",
+         "-pix_fmt", "yuv420p", str(expected)],
+        check=True, capture_output=True)
+
+    assert (ref.width, ref.height) == (320, 240)
+    assert ref.frame_bytes == 320 * 240 * 3 // 2
+    assert ref.path.stat().st_size == ref.frames * ref.frame_bytes
+    assert ref.path.read_bytes() == expected.read_bytes()

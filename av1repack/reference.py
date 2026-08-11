@@ -56,7 +56,8 @@ def build_reference(info: MediaInfo, dest: Path, count: int, seglen: float) -> R
             for start in starts:
                 proc = subprocess.run(
                     ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
-                     "-ss", str(start), "-t", str(seglen), "-i", str(info.path),
+                     "-noautorotate", "-ss", str(start), "-t", str(seglen),
+                     "-i", str(info.path),
                      "-an", "-sn", "-dn",
                      "-vf", f"fps={info.fps},format=yuv420p",
                      "-f", "rawvideo", "-pix_fmt", "yuv420p", "-"],
@@ -70,5 +71,6 @@ def build_reference(info: MediaInfo, dest: Path, count: int, seglen: float) -> R
 
     return Reference(path=dest, width=info.width, height=info.height, fps=info.fps,
                      frames=dest.stat().st_size // frame_bytes,
-                     source_bytes=video_bytes(info.path, intervals),
+                     source_bytes=video_bytes(info.path, intervals,
+                                              start_time=info.start_time),
                      intervals=intervals)

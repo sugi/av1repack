@@ -51,6 +51,44 @@ def test_workdir_is_left_clean(ref, tmp_path):
     assert not list(work.glob("*.mkv"))
 
 
+def test_partial_candidate_is_removed_after_encode_failure(monkeypatch, tmp_path):
+    work = tmp_path / "w"
+    monkeypatch.setattr(search, "measure_ceiling",
+                        lambda ref, threads: Score(100.0, 100.0, 1))
+
+    def fail_encode(ref, crf, dest, preset):
+        dest.write_bytes(b"partial encode")
+        raise RuntimeError("encode failed")
+
+    monkeypatch.setattr(search, "encode_sample", fail_encode)
+
+    with pytest.raises(RuntimeError, match="encode failed"):
+        find_crf(object(), 94.0, 90.0, 4, work, lo=10, hi=10)
+
+    assert not list(work.glob("probe_*.mkv"))
+
+
+def test_candidate_is_removed_after_measurement_failure(monkeypatch, tmp_path):
+    work = tmp_path / "w"
+    monkeypatch.setattr(search, "measure_ceiling",
+                        lambda ref, threads: Score(100.0, 100.0, 1))
+
+    def encode(ref, crf, dest, preset):
+        dest.write_bytes(b"complete candidate")
+        return dest
+
+    monkeypatch.setattr(search, "encode_sample", encode)
+    monkeypatch.setattr(
+        search, "measure_raw",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            RuntimeError("measurement failed")))
+
+    with pytest.raises(RuntimeError, match="measurement failed"):
+        find_crf(object(), 94.0, 90.0, 4, work, lo=10, hi=10)
+
+    assert not list(work.glob("probe_*.mkv"))
+
+
 def _stub_external_operations(monkeypatch, scores):
     def encode(ref, crf, dest, preset):
         dest.write_bytes(f"probe {crf}".encode())

@@ -9,14 +9,19 @@ def _run(args):
 
 
 def make_clip(dest: Path, size="320x240", fps=25, duration=2.0, codec="libx264",
-              audio=False, crf="23"):
+              audio=False, crf="23", sar=None, gop=None):
     """Synthesize a small test clip. 320x240 is enough for libvmaf."""
     args = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
             "-f", "lavfi", "-i", f"testsrc2=size={size}:rate={fps}:duration={duration}"]
     if audio:
         args += ["-f", "lavfi", "-i", f"sine=frequency=440:duration={duration}",
                  "-c:a", "aac", "-b:a", "64k"]
-    args += ["-c:v", codec, "-crf", crf, "-pix_fmt", "yuv420p", str(dest)]
+    if sar is not None:
+        args += ["-vf", f"setsar={sar}"]
+    args += ["-c:v", codec, "-crf", crf, "-pix_fmt", "yuv420p"]
+    if gop is not None:
+        args += ["-g", str(gop), "-keyint_min", str(gop), "-sc_threshold", "0"]
+    args += [str(dest)]
     _run(args)
     return dest
 
@@ -37,5 +42,78 @@ def av1_clip(tmp_path):
     _run(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
           "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25:duration=2",
           "-c:v", "libsvtav1", "-preset", "12", "-crf", "50",
+          "-pix_fmt", "yuv420p", str(dest)])
+    return dest
+
+
+@pytest.fixture
+def rotated_clip(tmp_path):
+    base = make_clip(tmp_path / "coded.mp4", sar="4/3")
+    dest = tmp_path / "rotated.mp4"
+    _run(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+          "-display_rotation:v:0", "90", "-i", str(base), "-c", "copy",
+          str(dest)])
+    return dest
+
+
+@pytest.fixture
+def sar_na_clip(tmp_path):
+    dest = tmp_path / "sar_na.mkv"
+    _run(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+          "-f", "lavfi", "-i",
+          "testsrc2=size=160x120:rate=25:duration=1",
+          "-vf", "setsar=0/1", "-c:v", "ffv1", str(dest)])
+    return dest
+
+
+@pytest.fixture
+def vfr_clip(tmp_path):
+    dest = tmp_path / "vfr.mkv"
+    _run(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+          "-f", "lavfi", "-i",
+          "testsrc2=size=160x120:rate=24:duration=1",
+          "-f", "lavfi", "-i",
+          "testsrc2=size=160x120:rate=30:duration=1",
+          "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0[v]",
+          "-map", "[v]", "-fps_mode", "vfr", "-c:v", "libx264",
+          "-pix_fmt", "yuv420p", str(dest)])
+    return dest
+
+
+@pytest.fixture
+def equal_rate_vfr_clip(tmp_path):
+    dest = tmp_path / "equal_rate_vfr.mkv"
+    _run(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+          "-f", "lavfi", "-i",
+          "testsrc2=size=64x64:rate=50:duration=4",
+          "-vf", "select='not(mod(n,4))+not(mod(n-1,4))+not(mod(n-3,4))'",
+          "-fps_mode", "vfr", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+          str(dest)])
+    return dest
+
+
+@pytest.fixture
+def multi_audio_clip(tmp_path):
+    dest = tmp_path / "multi_audio.mkv"
+    _run(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+          "-f", "lavfi", "-i",
+          "testsrc2=size=160x120:rate=25:duration=1",
+          "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+          "-f", "lavfi", "-i", "sine=frequency=880:duration=1",
+          "-map", "0:v:0", "-map", "1:a:0", "-map", "2:a:0",
+          "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
+          str(dest)])
+    return dest
+
+
+@pytest.fixture
+def multi_video_clip(tmp_path):
+    dest = tmp_path / "multi_video.mkv"
+    _run(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+          "-f", "lavfi", "-i",
+          "testsrc2=size=160x120:rate=25:duration=1",
+          "-f", "lavfi", "-i",
+          "testsrc2=size=128x96:rate=25:duration=1",
+          "-map", "0:v:0", "-map", "1:v:0", "-c:v", "libx264",
           "-pix_fmt", "yuv420p", str(dest)])
     return dest

@@ -1,6 +1,53 @@
+import json
+import subprocess
+
 import pytest
 
+import av1repack.ffprobe as ffprobe
 from av1repack.ffprobe import FfprobeError, MediaInfo, probe, video_bytes
+from tests.conftest import make_clip
+
+
+def _named_probe(path, entries):
+    return json.loads(subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0",
+         "-show_entries", entries, "-of", "json", str(path)],
+        check=True, capture_output=True, text=True).stdout)
+
+
+def _expected_video_bytes(path, start, length):
+    stream = _named_probe(path, "stream=start_time")["streams"][0]
+    offset = float(stream.get("start_time", 0.0))
+    packets = _named_probe(path, "packet=pts_time,dts_time,size")["packets"]
+    lo = offset + start
+    hi = lo + length
+    total = 0
+    for packet in packets:
+        timestamp = packet.get("pts_time")
+        if timestamp in (None, "N/A"):
+            timestamp = packet["dts_time"]
+        if lo <= float(timestamp) < hi:
+            total += int(packet["size"])
+    return total
+
+
+def _probe_document(**video_overrides):
+    video = {
+        "index": 0,
+        "codec_type": "video",
+        "codec_name": "h264",
+        "width": 320,
+        "height": 240,
+        "sample_aspect_ratio": "1:1",
+        "r_frame_rate": "25/1",
+        "avg_frame_rate": "25/1",
+        "time_base": "1/12800",
+        "start_time": "0.000000",
+        "duration": "2.000000",
+        "disposition": {"attached_pic": 0},
+    }
+    video.update(video_overrides)
+    return {"streams": [video], "format": {"duration": "2.000000"}}
 
 
 def test_probe_reads_basic_properties(clip):
@@ -22,6 +69,62 @@ def test_probe_detects_av1(av1_clip):
     assert probe(av1_clip).vcodec == "av1"
 
 
+def test_probe_reads_display_rotation_from_named_side_data(rotated_clip):
+    info = probe(rotated_clip)
+
+    assert (info.width, info.height) == (320, 240)
+    assert info.sar == "4:3"
+    assert info.rotation == pytest.approx(90.0)
+
+
+def test_probe_normalizes_unspecified_sar_to_square_pixels(sar_na_clip):
+    raw_sar = _named_probe(sar_na_clip, "stream=sample_aspect_ratio")["streams"][0]
+    assert raw_sar.get("sample_aspect_ratio") in (None, "N/A")
+    assert probe(sar_na_clip).sar == "1:1"
+
+
+def test_probe_translates_unusable_duration_to_ffprobe_error(monkeypatch,
+                                                              tmp_path):
+    path = tmp_path / "duration-na.mkv"
+    path.touch()
+    document = _probe_document(duration="N/A")
+    document["format"]["duration"] = "N/A"
+    monkeypatch.setattr(ffprobe, "_ffprobe", lambda args: json.dumps(document))
+
+    with pytest.raises(FfprobeError, match="duration"):
+        probe(path)
+
+
+@pytest.mark.parametrize("field,value", [
+    ("codec_name", None),
+    ("width", "not-a-number"),
+    ("height", 0),
+    ("r_frame_rate", "N/A"),
+])
+def test_probe_translates_malformed_required_metadata_to_ffprobe_error(
+        monkeypatch, tmp_path, field, value):
+    path = tmp_path / "malformed.mkv"
+    path.touch()
+    document = _probe_document(**{field: value})
+    monkeypatch.setattr(ffprobe, "_ffprobe", lambda args: json.dumps(document))
+
+    with pytest.raises(FfprobeError):
+        probe(path)
+
+
+def test_probe_translates_malformed_stream_object_to_ffprobe_error(
+        monkeypatch, tmp_path):
+    path = tmp_path / "malformed-stream.mkv"
+    path.touch()
+    monkeypatch.setattr(
+        ffprobe, "_ffprobe",
+        lambda args: json.dumps({"streams": [None],
+                                 "format": {"duration": "2.0"}}))
+
+    with pytest.raises(FfprobeError, match="stream metadata"):
+        probe(path)
+
+
 def test_probe_raises_on_missing_file(tmp_path):
     with pytest.raises(FfprobeError):
         probe(tmp_path / "nope.mp4")
@@ -38,3 +141,89 @@ def test_video_bytes_accumulates_multiple_intervals(clip):
     one = video_bytes(clip, [(0.0, 0.5)])
     two = video_bytes(clip, [(0.0, 0.5), (1.0, 0.5)])
     assert two > one
+
+
+def test_video_bytes_filters_packets_from_a_preceding_long_gop(tmp_path):
+    path = make_clip(tmp_path / "long.mp4", size="160x120", fps=10,
+                     duration=12.0, gop=300)
+
+    got = video_bytes(path, [(8.0, 1.0)])
+
+    assert got == _expected_video_bytes(path, 8.0, 1.0)
+
+
+def test_video_bytes_applies_nonzero_stream_start_time(tmp_path):
+    path = make_clip(tmp_path / "offset.ts", size="160x120", fps=10,
+                     duration=3.0, gop=300)
+
+    got = video_bytes(path, [(1.0, 0.5)])
+
+    assert got == _expected_video_bytes(path, 1.0, 0.5)
+
+
+def test_video_bytes_falls_back_to_dts_when_pts_is_unavailable(monkeypatch,
+                                                                tmp_path):
+    path = tmp_path / "dts-only.mkv"
+    path.touch()
+    replies = iter([
+        {"streams": [{"start_time": "0.000000"}]},
+        {"packets": [{"pts_time": "N/A", "dts_time": "1.250000",
+                       "size": "17"}]},
+    ])
+    monkeypatch.setattr(ffprobe, "_ffprobe",
+                        lambda args: json.dumps(next(replies)))
+
+    assert video_bytes(path, [(1.0, 1.0)]) == 17
+
+
+def test_probe_rejects_actual_vfr_rate_metadata(vfr_clip):
+    with pytest.raises(FfprobeError, match="variable frame rate"):
+        probe(vfr_clip)
+
+
+def test_probe_rejects_vfr_when_summary_rates_are_equal(equal_rate_vfr_clip):
+    rates = _named_probe(
+        equal_rate_vfr_clip, "stream=r_frame_rate,avg_frame_rate")["streams"][0]
+    assert rates["r_frame_rate"] == rates["avg_frame_rate"] == "50/1"
+
+    with pytest.raises(FfprobeError, match="variable frame rate"):
+        probe(equal_rate_vfr_clip)
+
+
+def test_probe_accepts_fractional_cfr_with_quantized_timestamps(tmp_path):
+    path = make_clip(tmp_path / "fractional.mp4", size="160x120",
+                     fps="30000/1001", duration=2.0)
+
+    assert probe(path).fps == pytest.approx(30000 / 1001)
+
+
+def test_probe_rejects_multiple_audio_streams(multi_audio_clip):
+    with pytest.raises(FfprobeError, match="audio"):
+        probe(multi_audio_clip)
+
+
+def test_probe_rejects_additional_video_streams(multi_video_clip):
+    with pytest.raises(FfprobeError, match="video"):
+        probe(multi_video_clip)
+
+
+@pytest.mark.parametrize("extra_stream", [
+    {"index": 1, "codec_type": "video", "codec_name": "mjpeg",
+     "disposition": {"attached_pic": 1}},
+    {"index": 1, "codec_type": "subtitle", "codec_name": "subrip",
+     "disposition": {"attached_pic": 0}},
+    {"index": 1, "codec_type": "data", "codec_name": "bin_data",
+     "disposition": {"attached_pic": 0}},
+    {"index": 1, "codec_type": "attachment", "codec_name": "ttf",
+     "disposition": {"attached_pic": 0}},
+])
+def test_probe_rejects_unsupported_content_streams(monkeypatch, tmp_path,
+                                                    extra_stream):
+    path = tmp_path / "unsupported.mkv"
+    path.touch()
+    document = _probe_document()
+    document["streams"].append(extra_stream)
+    monkeypatch.setattr(ffprobe, "_ffprobe", lambda args: json.dumps(document))
+
+    with pytest.raises(FfprobeError, match="unsupported stream topology"):
+        probe(path)
