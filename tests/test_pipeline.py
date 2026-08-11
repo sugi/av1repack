@@ -95,6 +95,21 @@ def test_vfr_av1_skips_before_validation_without_creating_pipeline_paths(
     assert not (tmp_path / "retired").exists()
 
 
+def test_unsupported_extension_precedes_av1_fast_paths(av1_vfr_clip, tmp_path):
+    source = tmp_path / "v.avi"
+    original = av1_vfr_clip.read_bytes()
+    av1_vfr_clip.rename(source)
+    store = Store(tmp_path / "s.jsonl")
+
+    rec = process(source, store, _config(tmp_path))
+
+    assert rec.status == ERROR
+    assert "unsupported AV1 output extension" in rec.note
+    assert source.read_bytes() == original
+    assert not (tmp_path / "work").exists()
+    assert not (tmp_path / "retired").exists()
+
+
 def test_non_av1_vfr_errors_before_sampling_or_encoding(vfr_clip, tmp_path):
     store = Store(tmp_path / "s.jsonl")
 

@@ -57,12 +57,12 @@ def is_dry_run_record(record: Record | None) -> bool:
 
 
 def _process_file(path: Path, key: str, config: Config) -> Record:
+    output_format_for(path)
     if is_unambiguous_av1(path):
         return Record(path=key, status=SKIPPED, note="already av1")
     info = probe(path)
     if info.vcodec == "av1":
         return Record(path=key, status=SKIPPED, note="already av1")
-    output_format_for(path)
 
     destination = path
 
