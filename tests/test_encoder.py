@@ -45,18 +45,14 @@ def test_sample_encode_command_keeps_fixed_measured_settings(monkeypatch,
 
     encode_sample(ref, crf=37, dest=tmp_path / "sample.mkv", preset=4)
 
-    args, _ = calls[0]
-    assert args[0:2] == ["ffmpeg", "-nostdin"]
-    assert args[args.index("-vf") + 1] == "format=yuv420p10le"
-    assert args[args.index("-c:v") + 1] == "libsvtav1"
-    assert args[args.index("-preset") + 1] == "4"
-    assert args[args.index("-crf") + 1] == "37"
-    assert args[args.index("-g") + 1] == "300"
-    command = " ".join(args)
-    assert "scale" not in command
-    assert "qsv" not in command.lower()
-    assert "-tune" not in args
-    assert "-svtav1-params" not in args
+    assert calls == [([
+        "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+        "-f", "rawvideo", "-pixel_format", "yuv420p",
+        "-video_size", "320x240", "-framerate", "25.0",
+        "-i", str(ref.path), "-an", "-vf", "format=yuv420p10le",
+        "-c:v", "libsvtav1", "-preset", "4", "-crf", "37",
+        "-g", "300", str(tmp_path / "sample.mkv"),
+    ], "sample encode crf=37")]
 
 
 def test_encode_full_preserves_geometry_and_converts_audio(tmp_path):
@@ -100,22 +96,31 @@ def test_full_encode_command_keeps_fixed_settings_without_scale_or_retime(
     encode_full(probe(clip_with_audio), crf=37, dest=tmp_path / "out.mkv",
                 preset=4)
 
-    args, _ = calls[0]
-    assert args[:6] == ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel",
-                        "error", "-y"]
-    assert args[args.index("-c:v") + 1] == "libsvtav1"
-    assert args[args.index("-preset") + 1] == "4"
-    assert args[args.index("-crf") + 1] == "37"
-    assert args[args.index("-g") + 1] == "300"
-    assert args[args.index("-c:a") + 1] == "libopus"
-    assert args[args.index("-b:a") + 1] == "128k"
-    assert "-noautorotate" in args
-    command = " ".join(args)
-    assert "scale" not in command
-    assert "fps=" not in command
-    assert "qsv" not in command.lower()
-    assert "-tune" not in args
-    assert "-svtav1-params" not in args
+    assert calls == [([
+        "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+        "-noautorotate", "-i", str(clip_with_audio), "-map", "0:v:0",
+        "-vf", "format=yuv420p10le", "-c:v", "libsvtav1",
+        "-preset", "4", "-crf", "37", "-g", "300",
+        "-map", "0:a:0", "-c:a", "libopus", "-b:a", "128k",
+        "-sn", "-dn", str(tmp_path / "out.mkv"),
+    ], "full encode crf=37")]
+
+
+def test_full_encode_command_keeps_silent_branch_fixed(monkeypatch, tmp_path):
+    calls = []
+    info = SimpleNamespace(path=tmp_path / "silent.mp4", has_audio=False)
+    monkeypatch.setattr(encoder, "_run",
+                        lambda args, what: calls.append((args, what)))
+
+    encode_full(info, crf=37, dest=tmp_path / "silent.mkv", preset=4)
+
+    assert calls == [([
+        "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+        "-noautorotate", "-i", str(info.path), "-map", "0:v:0",
+        "-vf", "format=yuv420p10le", "-c:v", "libsvtav1",
+        "-preset", "4", "-crf", "37", "-g", "300", "-an",
+        "-sn", "-dn", str(tmp_path / "silent.mkv"),
+    ], "full encode crf=37")]
 
 
 def test_encode_full_without_audio_stays_silent(tmp_path):

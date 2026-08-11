@@ -126,7 +126,8 @@ def test_missing_file_records_an_error(tmp_path):
 
 
 @pytest.mark.parametrize("fixture_name", [
-    "vfr_clip", "equal_rate_vfr_clip", "multi_audio_clip",
+    "vfr_clip", "equal_rate_vfr_clip", "one_tick_gap_vfr_clip",
+    "multi_audio_clip",
 ])
 def test_unsupported_media_is_rejected_before_sampling_or_encoding(
         request, monkeypatch, tmp_path, fixture_name):

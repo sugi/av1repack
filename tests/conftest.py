@@ -93,6 +93,17 @@ def equal_rate_vfr_clip(tmp_path):
 
 
 @pytest.fixture
+def one_tick_gap_vfr_clip(tmp_path):
+    dest = tmp_path / "one_tick_gap_vfr.avi"
+    _run(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+          "-f", "lavfi", "-i",
+          "testsrc2=size=64x64:rate=25:duration=2",
+          "-vf", "select='not(eq(n,20))'", "-fps_mode", "vfr",
+          "-c:v", "ffv1", str(dest)])
+    return dest
+
+
+@pytest.fixture
 def multi_audio_clip(tmp_path):
     dest = tmp_path / "multi_audio.mkv"
     _run(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",

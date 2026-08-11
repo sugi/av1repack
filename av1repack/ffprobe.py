@@ -146,9 +146,13 @@ def _validate_cfr_cadence(path: Path, rate: Fraction,
         raise FfprobeError(f"invalid packet timestamps for {path}")
 
     expected_delta = Fraction(1, 1) / rate / time_base
+    floor_delta = expected_delta.numerator // expected_delta.denominator
+    allowed_deltas = {floor_delta}
+    if expected_delta.denominator != 1:
+        allowed_deltas.add(floor_delta + 1)
     for previous, current in zip(timestamps, timestamps[1:]):
         delta = current - previous
-        if delta <= 0 or abs(Fraction(delta, 1) - expected_delta) > 1:
+        if delta <= 0 or delta not in allowed_deltas:
             raise FfprobeError(
                 f"variable frame rate is unsupported for {path}: packet "
                 f"cadence delta={delta}, expected={expected_delta} time-base ticks")

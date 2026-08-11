@@ -190,6 +190,26 @@ def test_probe_rejects_vfr_when_summary_rates_are_equal(equal_rate_vfr_clip):
         probe(equal_rate_vfr_clip)
 
 
+def test_probe_rejects_equal_rate_vfr_with_one_missing_tick(
+        one_tick_gap_vfr_clip):
+    metadata = _named_probe(
+        one_tick_gap_vfr_clip,
+        "stream=r_frame_rate,avg_frame_rate,time_base")
+    stream = metadata["streams"][0]
+    packets = _named_probe(one_tick_gap_vfr_clip, "packet=pts")["packets"]
+    timestamps = [int(packet["pts"]) for packet in packets]
+
+    assert stream == {
+        "r_frame_rate": "25/1",
+        "avg_frame_rate": "25/1",
+        "time_base": "1/25",
+    }
+    assert timestamps[19:22] == [19, 21, 22]
+
+    with pytest.raises(FfprobeError, match="variable frame rate"):
+        probe(one_tick_gap_vfr_clip)
+
+
 def test_probe_accepts_fractional_cfr_with_quantized_timestamps(tmp_path):
     path = make_clip(tmp_path / "fractional.mp4", size="160x120",
                      fps="30000/1001", duration=2.0)
