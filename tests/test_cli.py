@@ -1,5 +1,7 @@
+import pytest
+
 from av1repack.cli import build_parser, find_candidates, main
-from av1repack.state import DONE, SKIPPED, Record, Store
+from av1repack.state import DONE, ERROR, SKIPPED, Record, Store
 from tests.conftest import make_clip
 
 
@@ -32,6 +34,17 @@ def test_parser_defaults_match_the_design():
     assert args.segments == 4
     assert args.seglen == 5.0
     assert args.threads == 6
+
+
+def test_parser_help_displays_defaults():
+    assert "default: 6" in build_parser().format_help()
+
+
+def test_parser_rejects_negative_batch():
+    with pytest.raises(SystemExit) as error:
+        build_parser().parse_args(["--root", "/x", "--batch", "-1"])
+
+    assert error.value.code == 2
 
 
 def test_main_dry_run_records_without_touching_files(tmp_path):
@@ -87,3 +100,150 @@ def test_main_reprocesses_a_persisted_dry_run_record(monkeypatch, tmp_path):
 
     assert main(["--root", str(media), "--state", str(state)]) == 0
     assert Store(state).get(str(source)).status == DONE
+
+
+def test_main_consecutive_batches_skip_terminal_records(monkeypatch, tmp_path):
+    media = tmp_path / "media"
+    media.mkdir()
+    paths = [media / f"{name}.mp4" for name in "abcde"]
+    for path in paths:
+        path.write_bytes(b"source")
+    state = tmp_path / "s.jsonl"
+
+    def fake_process(path, store, config):
+        record = Record(path=str(path), status=DONE, note="handled")
+        store.put(record)
+        return record
+
+    monkeypatch.setattr("av1repack.cli.process", fake_process)
+
+    assert main(["--root", str(media), "--state", str(state), "--batch", "2"]) == 0
+    assert main(["--root", str(media), "--state", str(state), "--batch", "2"]) == 0
+    assert Store(state).get(str(paths[2])).note == "handled"
+    assert Store(state).get(str(paths[3])).note == "handled"
+    assert Store(state).get(str(paths[4])) is None
+
+
+def test_main_skips_generated_done_m4v_aliases(monkeypatch, tmp_path):
+    media = tmp_path / "media"
+    media.mkdir()
+    source = media / "a.mp4"
+    generated = media / "a.m4v"
+    independent = media / "b.m4v"
+    for path in (source, generated, independent):
+        path.write_bytes(b"source")
+    state = tmp_path / "s.jsonl"
+    Store(state).put(Record(path=str(source), status=DONE, note="processed"))
+
+    def fake_process(path, store, config):
+        record = Record(path=str(path), status=DONE, note="handled")
+        store.put(record)
+        return record
+
+    monkeypatch.setattr("av1repack.cli.process", fake_process)
+
+    assert main(["--root", str(media), "--state", str(state), "--batch", "1"]) == 0
+    assert Store(state).get(str(generated)) is None
+    assert Store(state).get(str(independent)).note == "handled"
+
+
+def test_main_excludes_retire_and_workdir_descendants(monkeypatch, tmp_path):
+    root = tmp_path / "media"
+    retire = root / "retire"
+    workdir = root / "work"
+    for directory in (root, retire, workdir):
+        directory.mkdir(parents=True, exist_ok=True)
+    source = root / "source.mp4"
+    retired = retire / "old.mp4"
+    scratch = workdir / "sample.mp4"
+    for path in (source, retired, scratch):
+        path.write_bytes(b"source")
+    state = tmp_path / "s.jsonl"
+    Store(state).put(Record(path=str(retired), status=SKIPPED,
+                            note="dry run, predicted 42.0%"))
+
+    def fake_process(path, store, config):
+        record = Record(path=str(path), status=DONE, note="handled")
+        store.put(record)
+        return record
+
+    monkeypatch.setattr("av1repack.cli.process", fake_process)
+
+    assert main(["--root", str(root), "--state", str(state),
+                 "--retire", str(retire), "--workdir", str(workdir)]) == 0
+    reloaded = Store(state)
+    assert reloaded.get(str(source)).note == "handled"
+    assert reloaded.get(str(retired)).status == SKIPPED
+    assert reloaded.get(str(scratch)) is None
+
+
+def test_main_does_not_exclude_external_or_ancestor_paths(monkeypatch, tmp_path):
+    root = tmp_path / "media"
+    root.mkdir()
+    source = root / "source.mp4"
+    source.write_bytes(b"source")
+    external_workdir = tmp_path / "work"
+    state = tmp_path / "s.jsonl"
+
+    def fake_process(path, store, config):
+        record = Record(path=str(path), status=DONE, note="handled")
+        store.put(record)
+        return record
+
+    monkeypatch.setattr("av1repack.cli.process", fake_process)
+
+    assert main(["--root", str(root), "--state", str(state),
+                 "--retire", str(tmp_path), "--workdir", str(external_workdir)]) == 0
+    assert Store(state).get(str(source)).note == "handled"
+
+
+def test_main_rejects_retire_or_workdir_equal_to_root(tmp_path):
+    root = tmp_path / "media"
+    root.mkdir()
+
+    assert main(["--root", str(root), "--retire", str(root)]) == 2
+    assert main(["--root", str(root), "--workdir", str(root)]) == 2
+
+
+def test_main_rejects_missing_or_non_directory_root(tmp_path):
+    missing = tmp_path / "missing"
+    file_root = tmp_path / "file"
+    file_root.write_bytes(b"not a directory")
+
+    assert main(["--root", str(missing)]) == 2
+    assert main(["--root", str(file_root)]) == 2
+
+
+def test_main_returns_one_after_a_per_file_error(monkeypatch, tmp_path):
+    media = tmp_path / "media"
+    media.mkdir()
+    source = media / "source.mp4"
+    source.write_bytes(b"source")
+
+    def fake_process(path, store, config):
+        record = Record(path=str(path), status=ERROR, note="failed")
+        store.put(record)
+        return record
+
+    monkeypatch.setattr("av1repack.cli.process", fake_process)
+
+    assert main(["--root", str(media), "--state", str(tmp_path / "s.jsonl")]) == 1
+
+
+def test_main_returns_one_for_a_prior_error_after_processing(monkeypatch, tmp_path):
+    media = tmp_path / "media"
+    media.mkdir()
+    source = media / "source.mp4"
+    source.write_bytes(b"source")
+    state = tmp_path / "s.jsonl"
+    Store(state).put(Record(path="/previous-error.mp4", status=ERROR, note="failed"))
+
+    def fake_process(path, store, config):
+        record = Record(path=str(path), status=DONE, note="handled")
+        store.put(record)
+        return record
+
+    monkeypatch.setattr("av1repack.cli.process", fake_process)
+
+    assert main(["--root", str(media), "--state", str(state)]) == 1
+    assert Store(state).get(str(source)).note == "handled"

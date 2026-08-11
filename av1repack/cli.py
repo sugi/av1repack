@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
 from pathlib import Path
 
 from .pipeline import Config, process
-from .state import DONE, SKIPPED, Store
+from .state import DONE, ERROR, SKIPPED, Store
 
 VIDEO_SUFFIXES = {".mp4", ".m4v", ".mkv", ".ts", ".flv", ".webm", ".avi",
                   ".wmv", ".mov"}
@@ -15,31 +16,53 @@ VIDEO_SUFFIXES = {".mp4", ".m4v", ".mkv", ".ts", ".flv", ".webm", ".avi",
 log = logging.getLogger("av1repack")
 
 
-def find_candidates(root: Path,
-                    suffixes: set[str] = VIDEO_SUFFIXES) -> list[Path]:
-    return sorted(path for path in Path(root).rglob("*")
-                  if path.is_file() and path.suffix.lower() in suffixes)
+def find_candidates(root: Path, suffixes: set[str] = VIDEO_SUFFIXES,
+                    excluded: set[Path] | None = None) -> list[Path]:
+    excluded = excluded or set()
+    candidates: list[Path] = []
+    for directory, dirnames, filenames in os.walk(root):
+        current = Path(directory)
+        dirnames[:] = [name for name in dirnames
+                        if (current / name).resolve() not in excluded]
+        candidates.extend(current / name for name in filenames
+                          if (current / name).suffix.lower() in suffixes)
+    return sorted(candidates)
+
+
+def _nonnegative_int(value: str) -> int:
+    batch = int(value)
+    if batch < 0:
+        raise argparse.ArgumentTypeError("must be greater than or equal to 0")
+    return batch
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="av1repack",
-        description="Re-encode non-AV1 video to SVT-AV1 without losing quality.")
+        description="Re-encode non-AV1 video to SVT-AV1 without losing quality.",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter)
     parser.add_argument("--root", required=True, type=Path, help="directory to walk")
-    parser.add_argument("--state", type=Path, default=Path("state.jsonl"))
+    parser.add_argument("--state", type=Path, default=Path("state.jsonl"),
+                        help="append-only state file")
     parser.add_argument("--retire", type=Path, default=Path("retired"),
                         help="where replaced originals are moved")
     parser.add_argument("--workdir", type=Path, default=Path("work"),
                         help="scratch space; keep it off the media volume")
-    parser.add_argument("--min-vmaf", type=float, default=94.0)
-    parser.add_argument("--min-p5", type=float, default=90.0)
-    parser.add_argument("--max-percent", type=float, default=80.0)
-    parser.add_argument("--segments", type=int, default=4)
-    parser.add_argument("--seglen", type=float, default=5.0)
-    parser.add_argument("--threads", type=int, default=6)
+    parser.add_argument("--min-vmaf", type=float, default=94.0,
+                        help="minimum normalized VMAF mean")
+    parser.add_argument("--min-p5", type=float, default=90.0,
+                        help="minimum normalized VMAF 5th percentile")
+    parser.add_argument("--max-percent", type=float, default=80.0,
+                        help="maximum output size as a percentage of input")
+    parser.add_argument("--segments", type=int, default=4,
+                        help="number of quality sample segments")
+    parser.add_argument("--seglen", type=float, default=5.0,
+                        help="seconds in each quality sample segment")
+    parser.add_argument("--threads", type=int, default=6,
+                        help="encoder worker threads")
     parser.add_argument("--preset", type=int, default=None,
                         help="override the resolution-derived SVT-AV1 preset")
-    parser.add_argument("--batch", type=int, default=0,
+    parser.add_argument("--batch", type=_nonnegative_int, default=0,
                         help="stop after N files (0 = no limit)")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--verbose", action="store_true")
@@ -53,10 +76,29 @@ def _is_terminal(path: Path, store: Store) -> bool:
     )
 
 
+def _descendant_exclusions(root: Path, retire: Path, workdir: Path) -> set[Path]:
+    root = root.resolve()
+    if root == retire or root == workdir:
+        raise ValueError("--retire and --workdir must not equal --root")
+    return {path for path in (retire, workdir) if path.is_relative_to(root)}
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
+
+    if not args.root.is_dir():
+        log.error("--root must be an existing directory: %s", args.root)
+        return 2
+
+    try:
+        excluded = _descendant_exclusions(args.root.resolve(),
+                                          args.retire.resolve(),
+                                          args.workdir.resolve())
+    except ValueError as exc:
+        log.error("%s", exc)
+        return 2
 
     store = Store(args.state)
     config = Config(floor_mean=args.min_vmaf, floor_p5=args.min_p5,
@@ -65,8 +107,11 @@ def main(argv: list[str] | None = None) -> int:
                     retire_dir=args.retire, threads=args.threads,
                     dry_run=args.dry_run, preset_override=args.preset)
 
-    candidates = [path for path in find_candidates(args.root)
-                  if not _is_terminal(path, store)]
+    done_aliases = {Path(path).with_suffix(".m4v").resolve()
+                    for path in store.done_paths()}
+    candidates = [path for path in find_candidates(args.root, excluded=excluded)
+                  if path.resolve() not in done_aliases
+                  and not _is_terminal(path, store)]
     if args.batch:
         candidates = candidates[:args.batch]
     log.info("%d file(s) to consider", len(candidates))
@@ -85,7 +130,7 @@ def main(argv: list[str] | None = None) -> int:
 
     log.info("summary: %s", store.summary())
     log.info("reclaimed: %.2f GB", saved / 1e9)
-    return 0
+    return 1 if store.summary().get(ERROR, 0) else 0
 
 
 if __name__ == "__main__":
