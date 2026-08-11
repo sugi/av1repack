@@ -1,7 +1,14 @@
+from pathlib import Path
+
 import pytest
 
+import av1repack.pipeline as pipeline
+from av1repack.ffprobe import MediaInfo
 from av1repack.pipeline import Config, process
-from av1repack.state import DONE, ERROR, SIZE_FAIL, SKIPPED, Store
+from av1repack.quality import Score
+from av1repack.reference import Reference
+from av1repack.search import SearchResult
+from av1repack.state import DONE, ERROR, SIZE_FAIL, SKIPPED, Record, Store
 from tests.conftest import make_clip
 
 
@@ -18,6 +25,46 @@ def _make_media_clip(tmp_path, **kw):
     dest = tmp_path / "media" / "v.mp4"
     dest.parent.mkdir(parents=True)
     return make_clip(dest, **kw)
+
+
+def _write_source(tmp_path, name="v.mp4", size=100):
+    source = tmp_path / "media" / name
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"s" * size)
+    return source
+
+
+def _stub_success(monkeypatch, source, *, source_bytes=40, sample_size=20,
+                  output_bytes=50):
+    info = MediaInfo(path=source, vcodec="h264", width=320, height=240,
+                     fps=25.0, duration=4.0, sar="1:1", has_audio=False)
+    score = Score(mean=95.0, p5=93.0, frames=100)
+    result = SearchResult(crf=30, size=sample_size, score=score, probes=1,
+                          ceiling=score, history=[])
+    calls = {"search": 0, "encode": 0}
+
+    def fake_build_reference(got_info, dest, count, seglen):
+        assert got_info == info
+        dest.write_bytes(b"reference")
+        return Reference(path=dest, width=320, height=240, fps=25.0,
+                         frames=1, source_bytes=source_bytes,
+                         intervals=[(0.4, 1.0)])
+
+    def fake_find_crf(ref, floor_mean, floor_p5, preset, workdir, threads):
+        calls["search"] += 1
+        return result
+
+    def fake_encode_full(got_info, crf, dest, preset):
+        assert got_info == info
+        calls["encode"] += 1
+        dest.write_bytes(b"e" * output_bytes)
+        return dest
+
+    monkeypatch.setattr(pipeline, "probe", lambda path: info)
+    monkeypatch.setattr(pipeline, "build_reference", fake_build_reference)
+    monkeypatch.setattr(pipeline, "find_crf", fake_find_crf)
+    monkeypatch.setattr(pipeline, "encode_full", fake_encode_full)
+    return calls
 
 
 def test_av1_input_is_skipped(av1_clip, tmp_path):
@@ -71,8 +118,10 @@ def test_already_recorded_file_is_not_reprocessed(tmp_path):
 
 def test_missing_file_records_an_error(tmp_path):
     store = Store(tmp_path / "s.jsonl")
-    rec = process(tmp_path / "gone.mp4", store, _config(tmp_path))
+    missing = tmp_path / "gone.mp4"
+    rec = process(missing, store, _config(tmp_path))
     assert rec.status == ERROR
+    assert store.get(str(missing)) == rec
 
 
 def test_workdir_is_emptied_afterwards(tmp_path):
@@ -82,3 +131,209 @@ def test_workdir_is_emptied_afterwards(tmp_path):
     work = tmp_path / "work"
     assert not any(work.rglob("*.yuv"))
     assert not any(work.rglob("*.mkv"))
+    assert not any(work.iterdir())
+
+
+def test_existing_destination_records_error_without_changing_files(monkeypatch,
+                                                                    tmp_path):
+    source = _write_source(tmp_path)
+    destination = source.with_suffix(".m4v")
+    destination.write_bytes(b"sentinel-destination")
+    original = source.read_bytes()
+    store = Store(tmp_path / "s.jsonl")
+    calls = _stub_success(monkeypatch, source)
+
+    rec = process(source, store, _config(tmp_path))
+
+    assert rec.status == ERROR
+    assert source.read_bytes() == original
+    assert destination.read_bytes() == b"sentinel-destination"
+    assert not (tmp_path / "retired").exists()
+    assert calls == {"search": 0, "encode": 0}
+    assert store.get(str(source)) == rec
+
+
+def test_non_av1_m4v_input_can_replace_itself(monkeypatch, tmp_path):
+    source = _write_source(tmp_path, name="v.m4v")
+    original = source.read_bytes()
+    store = Store(tmp_path / "s.jsonl")
+    _stub_success(monkeypatch, source)
+
+    rec = process(source, store, _config(tmp_path))
+
+    assert rec.status == DONE
+    assert source.read_bytes() == b"e" * 50
+    assert (tmp_path / "retired" / "v.m4v").read_bytes() == original
+
+
+def test_dry_run_record_does_not_block_later_dry_run_or_real_run(monkeypatch,
+                                                                 tmp_path):
+    source = _write_source(tmp_path)
+    store = Store(tmp_path / "s.jsonl")
+    calls = _stub_success(monkeypatch, source)
+
+    first = process(source, store, _config(tmp_path, dry_run=True))
+    second = process(source, store, _config(tmp_path, dry_run=True))
+    third = process(source, store, _config(tmp_path))
+
+    assert first.status == second.status == SKIPPED
+    assert first.note.startswith("dry run, predicted ")
+    assert second.note.startswith("dry run, predicted ")
+    assert third.status == DONE
+    assert calls == {"search": 3, "encode": 1}
+    assert len(store.path.read_text().splitlines()) == 3
+
+
+def test_existing_non_dry_run_record_is_returned_without_append(monkeypatch,
+                                                                 tmp_path):
+    source = _write_source(tmp_path)
+    store = Store(tmp_path / "s.jsonl")
+    existing = Record(path=str(source), status=SIZE_FAIL, crf=41,
+                      orig_bytes=1000, new_bytes=700, vmaf_mean=94.5,
+                      vmaf_p5=91.25, note="measured terminal result")
+    store.put(existing)
+    before = store.path.read_bytes()
+    monkeypatch.setattr(pipeline, "probe",
+                        lambda path: pytest.fail("terminal record was reprocessed"))
+
+    got = process(source, store, _config(tmp_path))
+
+    assert got == existing
+    assert store.get(str(source)) == existing
+    assert store.path.read_bytes() == before
+
+
+def test_unexpected_probe_error_is_persisted(monkeypatch, tmp_path):
+    source = _write_source(tmp_path)
+    store = Store(tmp_path / "s.jsonl")
+    monkeypatch.setattr(pipeline, "probe",
+                        lambda path: (_ for _ in ()).throw(ValueError("bad metadata")))
+
+    rec = process(source, store, _config(tmp_path))
+
+    assert rec.status == ERROR
+    assert rec.note == "ValueError: bad metadata"
+    assert store.get(str(source)) == rec
+    assert not (tmp_path / "work").exists()
+
+
+def test_workdir_creation_error_is_persisted(monkeypatch, tmp_path):
+    source = _write_source(tmp_path)
+    blocked = tmp_path / "blocked"
+    blocked.write_bytes(b"not a directory")
+    store = Store(tmp_path / "s.jsonl")
+    info = MediaInfo(path=source, vcodec="h264", width=320, height=240,
+                     fps=25.0, duration=4.0, sar="1:1", has_audio=False)
+    monkeypatch.setattr(pipeline, "probe", lambda path: info)
+
+    rec = process(source, store, _config(tmp_path, workdir=blocked))
+
+    assert rec.status == ERROR
+    assert rec.note.startswith("NotADirectoryError: ")
+    assert store.get(str(source)) == rec
+    assert blocked.read_bytes() == b"not a directory"
+
+
+def test_preset_error_cleans_created_per_file_workdir(monkeypatch, tmp_path):
+    source = _write_source(tmp_path)
+    store = Store(tmp_path / "s.jsonl")
+    info = MediaInfo(path=source, vcodec="h264", width=320, height=240,
+                     fps=25.0, duration=4.0, sar="1:1", has_audio=False)
+    monkeypatch.setattr(pipeline, "probe", lambda path: info)
+    monkeypatch.setattr(
+        pipeline, "preset_for",
+        lambda width, height: (_ for _ in ()).throw(RuntimeError("no preset")))
+
+    rec = process(source, store, _config(tmp_path, preset_override=None))
+
+    assert rec.status == ERROR
+    assert rec.note == "RuntimeError: no preset"
+    assert store.get(str(source)) == rec
+    assert (tmp_path / "work").exists()
+    assert not any((tmp_path / "work").iterdir())
+
+
+def test_injected_pipeline_error_removes_all_per_file_work(monkeypatch, tmp_path):
+    source = _write_source(tmp_path)
+    store = Store(tmp_path / "s.jsonl")
+    info = MediaInfo(path=source, vcodec="h264", width=320, height=240,
+                     fps=25.0, duration=4.0, sar="1:1", has_audio=False)
+    monkeypatch.setattr(pipeline, "probe", lambda path: info)
+
+    def fail_after_writing(info, dest, count, seglen):
+        dest.write_bytes(b"partial-reference")
+        (dest.parent / "partial.mkv").write_bytes(b"partial-candidate")
+        raise RuntimeError("injected failure")
+
+    monkeypatch.setattr(pipeline, "build_reference", fail_after_writing)
+
+    rec = process(source, store, _config(tmp_path))
+
+    assert rec.status == ERROR
+    assert store.get(str(source)) == rec
+    assert (tmp_path / "work").exists()
+    assert not any((tmp_path / "work").iterdir())
+
+
+def test_writeback_retires_before_placing_encoded_file(monkeypatch, tmp_path):
+    source = _write_source(tmp_path)
+    store = Store(tmp_path / "s.jsonl")
+    _stub_success(monkeypatch, source)
+    real_move = pipeline.shutil.move
+    events = []
+
+    def recording_move(src, dst):
+        events.append("retire" if Path(src) == source else "place")
+        return real_move(src, dst)
+
+    monkeypatch.setattr(pipeline.shutil, "move", recording_move)
+
+    rec = process(source, store, _config(tmp_path))
+
+    assert rec.status == DONE
+    assert events == ["retire", "place"]
+
+
+def test_size_gates_accept_exact_sample_and_container_boundaries(monkeypatch,
+                                                                 tmp_path):
+    source = _write_source(tmp_path, size=100)
+    store = Store(tmp_path / "s.jsonl")
+    _stub_success(monkeypatch, source, source_bytes=40, sample_size=20,
+                  output_bytes=50)
+
+    rec = process(source, store, _config(tmp_path, max_percent=50.0))
+
+    assert rec.status == DONE
+    assert rec.orig_bytes == 100
+    assert rec.new_bytes == 50
+
+
+def test_sample_gate_uses_encoded_sample_over_source_video_bytes(monkeypatch,
+                                                                 tmp_path):
+    source = _write_source(tmp_path, size=100)
+    store = Store(tmp_path / "s.jsonl")
+    calls = _stub_success(monkeypatch, source, source_bytes=40, sample_size=21,
+                          output_bytes=1)
+
+    rec = process(source, store, _config(tmp_path, max_percent=50.0))
+
+    assert rec.status == SIZE_FAIL
+    assert rec.orig_bytes == 40
+    assert rec.new_bytes == 21
+    assert calls["encode"] == 0
+    assert source.exists()
+
+
+def test_final_gate_uses_whole_source_container_bytes(monkeypatch, tmp_path):
+    source = _write_source(tmp_path, size=100)
+    store = Store(tmp_path / "s.jsonl")
+    _stub_success(monkeypatch, source, source_bytes=40, sample_size=20,
+                  output_bytes=51)
+
+    rec = process(source, store, _config(tmp_path, max_percent=50.0))
+
+    assert rec.status == SIZE_FAIL
+    assert rec.orig_bytes == 100
+    assert rec.new_bytes == 51
+    assert source.exists()
+    assert not source.with_suffix(".m4v").exists()
