@@ -1,5 +1,6 @@
 import json
 import subprocess
+from fractions import Fraction
 
 import pytest
 
@@ -208,6 +209,56 @@ def test_probe_rejects_equal_rate_vfr_with_one_missing_tick(
 
     with pytest.raises(FfprobeError, match="variable frame rate"):
         probe(one_tick_gap_vfr_clip)
+
+
+def test_cadence_rejects_accumulated_fractional_tick_drift(monkeypatch,
+                                                            tmp_path):
+    path = tmp_path / "drift.mkv"
+    document = {
+        "packets": [{"pts": str(pts)} for pts in [100, 133, 166, 199]],
+        "programs": [],
+        "stream_groups": [],
+    }
+    monkeypatch.setattr(ffprobe, "_ffprobe",
+                        lambda args: json.dumps(document))
+
+    with pytest.raises(FfprobeError, match="variable frame rate"):
+        ffprobe._validate_cfr_cadence(
+            path, Fraction(30000, 1001), Fraction(1, 1000))
+
+
+def test_cadence_rejects_nominal_period_below_one_timebase_tick(
+        monkeypatch, tmp_path):
+    path = tmp_path / "sub-tick.mkv"
+    document = {
+        "packets": [{"pts": str(pts)} for pts in [10, 11, 12]],
+        "programs": [],
+        "stream_groups": [],
+    }
+    monkeypatch.setattr(ffprobe, "_ffprobe",
+                        lambda args: json.dumps(document))
+
+    with pytest.raises(FfprobeError, match="constant frame rate"):
+        ffprobe._validate_cfr_cadence(
+            path, Fraction(2, 1), Fraction(1, 1))
+
+
+def test_cadence_accepts_fractional_ticks_with_bounded_phase(monkeypatch,
+                                                              tmp_path):
+    path = tmp_path / "quantized-cfr.mkv"
+    document = {
+        "packets": [
+            {"pts": str(pts)}
+            for pts in [100, 133, 166, 200, 233, 266, 300]
+        ],
+        "programs": [],
+        "stream_groups": [],
+    }
+    monkeypatch.setattr(ffprobe, "_ffprobe",
+                        lambda args: json.dumps(document))
+
+    ffprobe._validate_cfr_cadence(
+        path, Fraction(30000, 1001), Fraction(1, 1000))
 
 
 def test_probe_accepts_fractional_cfr_with_quantized_timestamps(tmp_path):

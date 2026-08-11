@@ -146,16 +146,28 @@ def _validate_cfr_cadence(path: Path, rate: Fraction,
         raise FfprobeError(f"invalid packet timestamps for {path}")
 
     expected_delta = Fraction(1, 1) / rate / time_base
-    floor_delta = expected_delta.numerator // expected_delta.denominator
-    allowed_deltas = {floor_delta}
-    if expected_delta.denominator != 1:
-        allowed_deltas.add(floor_delta + 1)
-    for previous, current in zip(timestamps, timestamps[1:]):
+    if expected_delta < 1:
+        raise FfprobeError(
+            f"cannot establish constant frame rate for {path}: nominal frame "
+            f"period {expected_delta} is below one time-base tick")
+
+    anchor = timestamps[0]
+    previous = anchor
+    for index, current in enumerate(timestamps[1:], start=1):
         delta = current - previous
-        if delta <= 0 or delta not in allowed_deltas:
+        expected_elapsed = index * expected_delta
+        floor_elapsed = (expected_elapsed.numerator
+                         // expected_elapsed.denominator)
+        allowed_elapsed = {floor_elapsed}
+        if expected_elapsed.denominator != 1:
+            allowed_elapsed.add(floor_elapsed + 1)
+        elapsed = current - anchor
+        if delta <= 0 or elapsed not in allowed_elapsed:
             raise FfprobeError(
                 f"variable frame rate is unsupported for {path}: packet "
-                f"cadence delta={delta}, expected={expected_delta} time-base ticks")
+                f"cadence elapsed={elapsed} at index={index}, "
+                f"expected={expected_elapsed} time-base ticks")
+        previous = current
 
 
 def probe(path: Path) -> MediaInfo:
