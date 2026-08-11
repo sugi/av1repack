@@ -11,7 +11,7 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
-from .encoder import encode_full, preset_for
+from .encoder import encode_full, output_format_for, preset_for
 from .ffprobe import FfprobeError, is_unambiguous_av1, probe
 from .reference import build_reference
 from .search import find_crf
@@ -62,6 +62,7 @@ def _process_file(path: Path, key: str, config: Config) -> Record:
     info = probe(path)
     if info.vcodec == "av1":
         return Record(path=key, status=SKIPPED, note="already av1")
+    output_format_for(path)
 
     destination = path
 
@@ -99,7 +100,7 @@ def _process_file(path: Path, key: str, config: Config) -> Record:
                           note=f"{DRY_RUN_PREFIX}predicted {predicted:.1f}%")
 
         ref.path.unlink(missing_ok=True)      # freed before the full encode
-        encoded = encode_full(info, result.crf, work / "full.mkv", preset)
+        encoded = encode_full(info, result.crf, work / f"full{path.suffix}", preset)
         # The sample gate compared video bytes; this one compares whole files,
         # because what is being decided here is actual disk reclaimed.
         orig_size = path.stat().st_size
@@ -117,7 +118,7 @@ def _process_file(path: Path, key: str, config: Config) -> Record:
         return Record(path=key, status=DONE, crf=result.crf,
                       orig_bytes=orig_size, new_bytes=new_size,
                       vmaf_mean=result.score.mean, vmaf_p5=result.score.p5,
-                      note=f"retired to {retired}")
+                      note=f"retired to {retired}", output_path=key)
     finally:
         try:
             shutil.rmtree(work)

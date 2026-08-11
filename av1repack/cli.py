@@ -116,8 +116,7 @@ def main(argv: list[str] | None = None) -> int:
                     retire_dir=args.retire, threads=args.threads,
                     dry_run=args.dry_run, preset_override=None)
 
-    done_aliases = {Path(path).with_suffix(".m4v").resolve()
-                    for path in store.done_paths()}
+    done_aliases = store.legacy_done_m4v_aliases()
     try:
         candidates = [path for path in find_candidates(args.root, excluded=excluded)
                       if path.resolve() not in done_aliases

@@ -1,3 +1,5 @@
+import json
+
 from av1repack.state import DONE, ERROR, SIZE_FAIL, Record, Store
 
 
@@ -42,6 +44,17 @@ def test_done_paths_lists_only_completed(tmp_path):
     store.put(_rec("/a.mp4", status=DONE))
     store.put(_rec("/b.mp4", status=SIZE_FAIL))
     assert store.done_paths() == {"/a.mp4"}
+
+
+def test_legacy_done_record_loads_without_output_path(tmp_path):
+    path = tmp_path / "s.jsonl"
+    source = tmp_path / "a.mp4"
+    path.write_text(json.dumps({"path": str(source), "status": DONE}) + "\n")
+
+    store = Store(path)
+
+    assert store.get(str(source)).output_path is None
+    assert store.legacy_done_m4v_aliases() == {tmp_path / "a.m4v"}
 
 
 def test_summary_counts_by_status(tmp_path):

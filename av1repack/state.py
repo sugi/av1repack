@@ -22,6 +22,7 @@ ERROR = "error"
 class Record:
     path: str
     status: str
+    output_path: str | None = None
     crf: int | None = None
     orig_bytes: int | None = None
     new_bytes: int | None = None
@@ -71,6 +72,13 @@ class Store:
 
     def done_paths(self) -> set[str]:
         return {p for p, r in self._records.items() if r.status == DONE}
+
+    def legacy_done_m4v_aliases(self) -> set[Path]:
+        return {
+            Path(path).with_suffix(".m4v").resolve()
+            for path, record in self._records.items()
+            if record.status == DONE and record.output_path is None
+        }
 
     def summary(self) -> dict[str, int]:
         counts: dict[str, int] = {}

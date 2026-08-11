@@ -14,10 +14,25 @@ from pathlib import Path
 from .ffprobe import MediaInfo
 
 FOURK_PIXELS = 3840 * 2000
+OUTPUT_FORMATS = {
+    ".mp4": "mp4",
+    ".m4v": "mp4",
+    ".mkv": "matroska",
+    ".webm": "webm",
+}
 
 
 class EncodeError(RuntimeError):
     pass
+
+
+def output_format_for(path: Path) -> str:
+    path = Path(path)
+    try:
+        return OUTPUT_FORMATS[path.suffix.lower()]
+    except KeyError as exc:
+        raise EncodeError(
+            f"unsupported AV1 output extension: {path.suffix}") from exc
 
 
 def preset_for(width: int, height: int) -> int:
@@ -48,6 +63,7 @@ def encode_sample(ref, crf: int, dest: Path, preset: int) -> Path:
 def encode_full(info: MediaInfo, crf: int, dest: Path, preset: int,
                 audio_bitrate: str = "128k") -> Path:
     dest = Path(dest)
+    output_format = output_format_for(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     args = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
             "-noautorotate", "-i", str(info.path), "-map", "0:v:0",
@@ -57,6 +73,6 @@ def encode_full(info: MediaInfo, crf: int, dest: Path, preset: int,
         args += ["-map", "0:a:0", "-c:a", "libopus", "-b:a", audio_bitrate]
     else:
         args += ["-an"]
-    args += ["-sn", "-dn", str(dest)]
+    args += ["-sn", "-dn", "-f", output_format, str(dest)]
     _run(args, f"full encode crf={crf}")
     return dest

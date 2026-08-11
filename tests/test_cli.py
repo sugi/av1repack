@@ -227,6 +227,28 @@ def test_main_skips_generated_done_m4v_aliases(monkeypatch, tmp_path):
     assert Store(state).get(str(independent)).note == "handled"
 
 
+def test_main_processes_current_done_m4v_siblings(monkeypatch, tmp_path):
+    media = tmp_path / "media"
+    media.mkdir()
+    source = media / "a.mp4"
+    independent = media / "a.m4v"
+    for path in (source, independent):
+        path.write_bytes(b"source")
+    state = tmp_path / "s.jsonl"
+    Store(state).put(Record(path=str(source), status=DONE,
+                            output_path=str(source), note="processed"))
+
+    def fake_process(path, store, config):
+        record = Record(path=str(path), status=DONE, note="handled")
+        store.put(record)
+        return record
+
+    monkeypatch.setattr("av1repack.cli.process", fake_process)
+
+    assert main(["--root", str(media), "--state", str(state), "--batch", "1"]) == 0
+    assert Store(state).get(str(independent)).note == "handled"
+
+
 def test_main_excludes_retire_and_workdir_descendants(monkeypatch, tmp_path):
     root = tmp_path / "media"
     retire = root / "retire"

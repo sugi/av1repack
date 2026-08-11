@@ -129,6 +129,7 @@ def test_success_replaces_the_file_and_retires_the_original(tmp_path):
     assert src.suffix == ".mp4"
     assert (tmp_path / "retired" / "v.mp4").exists()
     assert rec.new_bytes < rec.orig_bytes
+    assert rec.output_path == str(src)
 
 
 def test_size_failure_leaves_the_original_alone(tmp_path):
@@ -212,6 +213,22 @@ def test_non_av1_mp4_input_can_replace_itself(monkeypatch, tmp_path):
     assert source.read_bytes() == b"e" * 50
     assert (tmp_path / "retired" / "v.mp4").read_bytes() == original
     assert calls == {"search": 1, "encode": 1}
+
+
+def test_non_av1_unsupported_output_extension_errors_before_sampling(
+        monkeypatch, tmp_path):
+    source = _write_source(tmp_path, name="v.avi")
+    store = Store(tmp_path / "s.jsonl")
+    calls = _stub_success(monkeypatch, source)
+
+    rec = process(source, store, _config(tmp_path))
+
+    assert rec.status == ERROR
+    assert "unsupported AV1 output extension" in rec.note
+    assert source.exists()
+    assert not (tmp_path / "retired").exists()
+    assert not (tmp_path / "work").exists()
+    assert calls == {"search": 0, "encode": 0}
 
 
 def test_dry_run_record_does_not_block_later_dry_run_or_real_run(monkeypatch,
@@ -424,6 +441,34 @@ def test_writeback_retires_before_placing_encoded_file(monkeypatch, tmp_path):
 
     assert rec.status == DONE
     assert events == ["retire", "place"]
+
+
+def test_writeback_placement_failure_leaves_original_retired(monkeypatch,
+                                                              tmp_path):
+    source = _write_source(tmp_path)
+    original = source.read_bytes()
+    store = Store(tmp_path / "s.jsonl")
+    _stub_success(monkeypatch, source)
+    real_move = pipeline.shutil.move
+    moves = 0
+
+    def fail_placement(src, dst):
+        nonlocal moves
+        moves += 1
+        if moves == 2:
+            raise OSError("placement denied")
+        return real_move(src, dst)
+
+    monkeypatch.setattr(pipeline.shutil, "move", fail_placement)
+
+    rec = process(source, store, _config(tmp_path))
+
+    assert rec.status == ERROR
+    assert "placement denied" in rec.note
+    assert not source.exists()
+    assert (tmp_path / "retired" / "v.mp4").read_bytes() == original
+    assert (tmp_path / "work").exists()
+    assert not any((tmp_path / "work").iterdir())
 
 
 def test_size_gates_accept_exact_eighty_percent_boundaries(monkeypatch,

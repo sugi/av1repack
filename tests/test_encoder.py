@@ -75,6 +75,33 @@ def test_encode_full_preserves_geometry_and_converts_audio(tmp_path):
     assert audio["codec_name"] == "opus"
 
 
+def test_encode_full_writes_an_mp4_container(tmp_path):
+    src = make_clip(tmp_path / "src.mp4", duration=2.0, audio=True)
+    out = encode_full(probe(src), crf=45, dest=tmp_path / "full.mp4", preset=10)
+    format_name = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "format=format_name",
+         "-of", "default=nw=1:nk=1", str(out)],
+        check=True, capture_output=True, text=True).stdout.strip()
+
+    assert "mp4" in format_name
+    assert "matroska" not in format_name
+
+
+@pytest.mark.parametrize(("suffix", "expected"), [
+    (".mp4", "mp4"),
+    (".m4v", "mp4"),
+    (".mkv", "matroska"),
+    (".webm", "webm"),
+])
+def test_output_format_for_supported_extensions(suffix, expected, tmp_path):
+    assert encoder.output_format_for(tmp_path / f"output{suffix}") == expected
+
+
+def test_output_format_for_rejects_unsupported_extension(tmp_path):
+    with pytest.raises(EncodeError, match="unsupported AV1 output extension: .avi"):
+        encoder.output_format_for(tmp_path / "output.avi")
+
+
 def test_encode_full_preserves_rotation_and_coded_properties(rotated_clip,
                                                               tmp_path):
     info = probe(rotated_clip)
@@ -102,7 +129,7 @@ def test_full_encode_command_keeps_fixed_settings_without_scale_or_retime(
         "-vf", "format=yuv420p10le", "-c:v", "libsvtav1",
         "-preset", "4", "-crf", "37", "-g", "300",
         "-map", "0:a:0", "-c:a", "libopus", "-b:a", "128k",
-        "-sn", "-dn", str(tmp_path / "out.mkv"),
+        "-sn", "-dn", "-f", "matroska", str(tmp_path / "out.mkv"),
     ], "full encode crf=37")]
 
 
@@ -119,7 +146,7 @@ def test_full_encode_command_keeps_silent_branch_fixed(monkeypatch, tmp_path):
         "-noautorotate", "-i", str(info.path), "-map", "0:v:0",
         "-vf", "format=yuv420p10le", "-c:v", "libsvtav1",
         "-preset", "4", "-crf", "37", "-g", "300", "-an",
-        "-sn", "-dn", str(tmp_path / "silent.mkv"),
+        "-sn", "-dn", "-f", "matroska", str(tmp_path / "silent.mkv"),
     ], "full encode crf=37")]
 
 
