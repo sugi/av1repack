@@ -8,11 +8,14 @@ import hashlib
 import logging
 import os
 import shutil
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
-from .encoder import encode_full, preset_for
+from .encoder import encode_full, output_format_for, preset_for
 from .ffprobe import FfprobeError, is_unambiguous_av1, probe
+from .ffrun import Interrupted, stopping
+from .progress import Reporter
 from .reference import build_reference
 from .search import find_crf
 from .state import (DONE, ERROR, QUALITY_FAIL, SIZE_FAIL, SKIPPED, Record,
@@ -20,6 +23,12 @@ from .state import (DONE, ERROR, QUALITY_FAIL, SIZE_FAIL, SKIPPED, Record,
 
 DRY_RUN_PREFIX = "dry run, "
 log = logging.getLogger(__name__)
+
+# The free-name probe and the move are one step: two threads retiring the same
+# basename would otherwise pick it twice and the second move would erase the
+# first. Retirement is a rename when --retire shares the source filesystem, so
+# holding the lock across the move costs nothing there.
+_RETIRE_LOCK = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -37,18 +46,25 @@ class Config:
 
 
 def _retire(source: Path, retire_dir: Path) -> Path:
-    retire_dir.mkdir(parents=True, exist_ok=True)
-    target = retire_dir / source.name
-    n = 1
-    while target.exists():
-        target = retire_dir / f"{source.stem}.{n}{source.suffix}"
-        n += 1
-    shutil.move(str(source), str(target))
+    with _RETIRE_LOCK:
+        retire_dir.mkdir(parents=True, exist_ok=True)
+        target = retire_dir / source.name
+        n = 1
+        while target.exists():
+            target = retire_dir / f"{source.stem}.{n}{source.suffix}"
+            n += 1
+        shutil.move(str(source), str(target))
     return target
 
 
 def _work_identifier(key: str) -> str:
     return hashlib.sha256(os.fsencode(key)).hexdigest()
+
+
+def _reraise_if_stopping(exc: Exception) -> None:
+    """A tool that died because the run was stopped says nothing about the file."""
+    if stopping.is_set():
+        raise Interrupted(f"{type(exc).__name__}: {exc}") from exc
 
 
 def is_dry_run_record(record: Record | None) -> bool:
@@ -57,25 +73,26 @@ def is_dry_run_record(record: Record | None) -> bool:
 
 
 def _process_file(path: Path, key: str, config: Config) -> Record:
+    output_format_for(path)
     if is_unambiguous_av1(path):
         return Record(path=key, status=SKIPPED, note="already av1")
     info = probe(path)
     if info.vcodec == "av1":
         return Record(path=key, status=SKIPPED, note="already av1")
 
-    destination = path.with_suffix(".m4v")
-    if destination != path and destination.exists():
-        return Record(path=key, status=ERROR,
-                      note=f"destination exists: {destination}")
+    destination = path
+    reporter = Reporter(path.name)
 
     work = Path(config.workdir) / _work_identifier(key)
     try:
         work.mkdir(parents=True, exist_ok=True)
         preset = config.preset_override or preset_for(info.width, info.height)
         ref = build_reference(info, work / "ref.yuv",
-                              count=config.segments, seglen=config.seglen)
+                              count=config.segments, seglen=config.seglen,
+                              reporter=reporter)
         result = find_crf(ref, config.floor_mean, config.floor_p5, preset,
-                          workdir=work, threads=config.threads)
+                          workdir=work, threads=config.threads,
+                          reporter=reporter)
 
         if result.crf is None:
             status = SKIPPED if config.dry_run else QUALITY_FAIL
@@ -102,7 +119,8 @@ def _process_file(path: Path, key: str, config: Config) -> Record:
                           note=f"{DRY_RUN_PREFIX}predicted {predicted:.1f}%")
 
         ref.path.unlink(missing_ok=True)      # freed before the full encode
-        encoded = encode_full(info, result.crf, work / "full.mkv", preset)
+        encoded = encode_full(info, result.crf, work / f"full{path.suffix}",
+                              preset, reporter=reporter)
         # The sample gate compared video bytes; this one compares whole files,
         # because what is being decided here is actual disk reclaimed.
         orig_size = path.stat().st_size
@@ -120,7 +138,7 @@ def _process_file(path: Path, key: str, config: Config) -> Record:
         return Record(path=key, status=DONE, crf=result.crf,
                       orig_bytes=orig_size, new_bytes=new_size,
                       vmaf_mean=result.score.mean, vmaf_p5=result.score.p5,
-                      note=f"retired to {retired}")
+                      note=f"retired to {retired}", output_path=key)
     finally:
         try:
             shutil.rmtree(work)
@@ -140,9 +158,13 @@ def process(path: Path, store: Store, config: Config) -> Record:
 
     try:
         record = _process_file(path, key, config)
+    except Interrupted:
+        raise
     except FfprobeError as exc:
+        _reraise_if_stopping(exc)
         record = Record(path=key, status=ERROR, note=str(exc))
     except Exception as exc:
+        _reraise_if_stopping(exc)
         # One bad file must not stop a batch; retain the reason for recovery.
         record = Record(path=key, status=ERROR,
                         note=f"{type(exc).__name__}: {exc}")

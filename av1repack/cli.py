@@ -5,14 +5,19 @@ import argparse
 import logging
 import math
 import os
+import signal
 import sys
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
 from pathlib import Path
 
+from .ffrun import Interrupted, stopping
 from .pipeline import Config, is_dry_run_record, process
-from .state import DONE, ERROR, Store
+from .state import DONE, ERROR, Record, Store
 
 VIDEO_SUFFIXES = {".mp4", ".m4v", ".mkv", ".ts", ".flv", ".webm", ".avi",
                   ".wmv", ".mov"}
+CONCURRENCY_WARNING = 8
 
 log = logging.getLogger("av1repack")
 
@@ -74,7 +79,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--threads", type=_positive_int, default=6,
                         help="VMAF worker threads")
     parser.add_argument("--batch", type=_nonnegative_int, default=0,
-                        help="stop after N files (0 = no limit)")
+                        help="process this many candidates at once "
+                             "(0 = every candidate at once)")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--verbose", action="store_true")
     return parser
@@ -90,6 +96,47 @@ def _descendant_exclusions(root: Path, retire: Path, workdir: Path) -> set[Path]
     if root == retire or root == workdir:
         raise ValueError("--retire and --workdir must not equal --root")
     return {path for path in (retire, workdir) if path.is_relative_to(root)}
+
+
+@contextmanager
+def _stopping_on_signal():
+    """Let the workers tell a stopped run apart from a file that failed.
+
+    ffmpeg exits non-zero when it catches the same Ctrl-C we do, so only the
+    signal itself distinguishes the two.
+    """
+    def stop(signum, frame):
+        stopping.set()
+        raise KeyboardInterrupt
+
+    stopping.clear()
+    previous = {number: signal.signal(number, stop)
+                for number in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        yield
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+
+
+def _run_candidate(path: Path, index: int, total: int, store: Store,
+                   config: Config) -> Record | None:
+    log.info("[%d/%d] start %s", index, total, path)
+    try:
+        record = process(path, store, config)
+    except Interrupted as exc:
+        log.warning("[%d/%d] %s interrupted, left unrecorded: %s",
+                    index, total, path, exc)
+        return None
+    if record.status == DONE and record.orig_bytes and record.new_bytes:
+        log.info("[%d/%d] %s done crf=%s %.1f%% of original vmaf=%.2f/%.2f",
+                 index, total, path, record.crf,
+                 record.new_bytes / record.orig_bytes * 100,
+                 record.vmaf_mean, record.vmaf_p5)
+    else:
+        log.info("[%d/%d] %s %s %s", index, total, path, record.status,
+                 record.note)
+    return record
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -116,8 +163,7 @@ def main(argv: list[str] | None = None) -> int:
                     retire_dir=args.retire, threads=args.threads,
                     dry_run=args.dry_run, preset_override=None)
 
-    done_aliases = {Path(path).with_suffix(".m4v").resolve()
-                    for path in store.done_paths()}
+    done_aliases = store.legacy_done_m4v_aliases()
     try:
         candidates = [path for path in find_candidates(args.root, excluded=excluded)
                       if path.resolve() not in done_aliases
@@ -130,20 +176,35 @@ def main(argv: list[str] | None = None) -> int:
     log.info("%d file(s) to consider", len(candidates))
 
     saved = 0
-    for index, path in enumerate(candidates, 1):
-        log.info("[%d/%d] %s", index, len(candidates), path)
-        record = process(path, store, config)
-        if record.status == DONE and record.orig_bytes and record.new_bytes:
-            saved += record.orig_bytes - record.new_bytes
-            log.info("  done crf=%s %.1f%% of original vmaf=%.2f/%.2f",
-                     record.crf, record.new_bytes / record.orig_bytes * 100,
-                     record.vmaf_mean, record.vmaf_p5)
-        else:
-            log.info("  %s %s", record.status, record.note)
+    interrupted = False
+    if len(candidates) > CONCURRENCY_WARNING:
+        log.warning("running %d file(s) at once: %d VMAF threads, and work "
+                    "space and RAM scale with that count too; bound it with "
+                    "--batch", len(candidates), len(candidates) * args.threads)
+    if candidates:
+        # --batch is the concurrency: one worker per selected candidate.
+        pool = ThreadPoolExecutor(max_workers=len(candidates))
+        try:
+            with _stopping_on_signal():
+                futures = [pool.submit(_run_candidate, path, index,
+                                       len(candidates), store, config)
+                           for index, path in enumerate(candidates, 1)]
+                for future in as_completed(futures):
+                    record = future.result()
+                    if record is None:
+                        interrupted = True
+                    elif (record.status == DONE and record.orig_bytes
+                            and record.new_bytes):
+                        saved += record.orig_bytes - record.new_bytes
+        except KeyboardInterrupt:
+            interrupted = True
+            log.warning("stopping; files still running are left unrecorded")
+        finally:
+            pool.shutdown(wait=True, cancel_futures=True)
 
     log.info("summary: %s", store.summary())
     log.info("reclaimed: %.2f GB", saved / 1e9)
-    return 1 if store.summary().get(ERROR, 0) else 0
+    return 1 if interrupted or store.summary().get(ERROR, 0) else 0
 
 
 if __name__ == "__main__":

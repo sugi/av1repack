@@ -7,10 +7,10 @@ versus 806 MB for this loop.
 """
 from __future__ import annotations
 
-import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import ffrun
 from .ffprobe import MediaInfo, video_bytes
 
 HEAD_SKIP = 0.10
@@ -43,7 +43,8 @@ def segment_starts(duration: float, count: int, seglen: float) -> list[float]:
     return [round(lo + step * i, 3) for i in range(count)]
 
 
-def build_reference(info: MediaInfo, dest: Path, count: int, seglen: float) -> Reference:
+def build_reference(info: MediaInfo, dest: Path, count: int, seglen: float, *,
+                    reporter=None) -> Reference:
     dest = Path(dest)
     starts = segment_starts(info.duration, count, seglen)
     intervals = [(s, seglen) for s in starts]
@@ -53,20 +54,24 @@ def build_reference(info: MediaInfo, dest: Path, count: int, seglen: float) -> R
         dest.parent.mkdir(parents=True, exist_ok=True)
         tmp = dest.with_suffix(dest.suffix + ".part")
         with open(tmp, "wb") as out:
-            for start in starts:
-                proc = subprocess.run(
+            for index, start in enumerate(starts, 1):
+                on_progress = None
+                if reporter is not None:
+                    on_progress = reporter.stage(
+                        "reference", total=seglen,
+                        detail=f"seg {index}/{len(starts)}")
+                code, stderr = ffrun.run(
                     ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
                      "-noautorotate", "-ss", str(start), "-t", str(seglen),
                      "-i", str(info.path),
                      "-an", "-sn", "-dn",
                      "-vf", f"fps={info.fps},format=yuv420p",
                      "-f", "rawvideo", "-pix_fmt", "yuv420p", "-"],
-                    stdout=out, stderr=subprocess.PIPE)
-                if proc.returncode != 0:
+                    on_progress=on_progress, stdout=out)
+                if code != 0:
                     tmp.unlink(missing_ok=True)
                     raise RuntimeError(
-                        f"reference segment at {start}s failed: "
-                        f"{proc.stderr.decode(errors='replace').strip()}")
+                        f"reference segment at {start}s failed: {stderr}")
         tmp.replace(dest)
 
     return Reference(path=dest, width=info.width, height=info.height, fps=info.fps,

@@ -33,10 +33,10 @@ class SearchResult:
 
 def find_crf(ref, floor_mean: float, floor_p5: float, preset: int,
              workdir: Path, lo: int = 10, hi: int = 55,
-             threads: int = 6) -> SearchResult:
+             threads: int = 6, *, reporter=None) -> SearchResult:
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
-    ceiling = measure_ceiling(ref, threads=threads)
+    ceiling = measure_ceiling(ref, threads=threads, reporter=reporter)
 
     best: Probe | None = None
     history: list[Probe] = []
@@ -44,8 +44,10 @@ def find_crf(ref, floor_mean: float, floor_p5: float, preset: int,
         crf = (lo + hi) // 2
         candidate = workdir / f"probe_{crf}.mkv"
         try:
-            encode_sample(ref, crf, candidate, preset)
-            score = normalize(measure_raw(candidate, ref, threads=threads), ceiling)
+            encode_sample(ref, crf, candidate, preset, reporter=reporter)
+            score = normalize(measure_raw(candidate, ref, threads=threads,
+                                          reporter=reporter,
+                                          detail=f"crf={crf}"), ceiling)
             probe = Probe(crf=crf, size=candidate.stat().st_size, score=score)
         finally:
             candidate.unlink(missing_ok=True)

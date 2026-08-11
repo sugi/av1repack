@@ -15,10 +15,11 @@ subtracted out so the thresholds mean what published VMAF thresholds mean.
 from __future__ import annotations
 
 import json
-import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+
+from . import ffrun
 
 CHUNK_BUDGET_BYTES = 2_000_000_000
 MIN_CHUNK_FRAMES = 24
@@ -52,7 +53,8 @@ def _pool(values: list[float], frames: int) -> Score:
     return Score(mean=sum(ordered) / len(ordered), p5=ordered[idx], frames=frames)
 
 
-def _run_chunks(ref, distorted_args, threads: int) -> Score:
+def _run_chunks(ref, distorted_args, threads: int, reporter=None,
+                stage: str = "vmaf", detail: str = "") -> Score:
     step = chunk_frames(ref.width, ref.height)
     scores: list[float] = []
     with tempfile.TemporaryDirectory() as td:
@@ -66,32 +68,40 @@ def _run_chunks(ref, distorted_args, threads: int) -> Score:
                 f"[1:v]format=yuv420p,settb=AVTB,setpts=N/({ref.fps}*TB)[r];"
                 f"[d][r]libvmaf=n_threads={threads}:log_fmt=json:log_path={log}"
             )
-            proc = subprocess.run(
+            on_progress = None
+            if reporter is not None:
+                # The last chunk stops at the end of the clip, so its progress
+                # is measured against what it actually covers, not the budget.
+                covered = min((index + 1) * step, ref.frames) - index * step
+                on_progress = reporter.stage(
+                    stage, total=covered / ref.fps,
+                    detail=f"{detail} chunk {index + 1}".strip())
+            code, stderr = ffrun.run(
                 ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
                  *distorted_args(start, length), *_raw_input(ref, start, length),
                  "-lavfi", graph, "-f", "null", "-"],
-                capture_output=True)
-            if proc.returncode != 0 or not log.exists():
-                raise RuntimeError(
-                    "vmaf chunk failed: "
-                    f"{proc.stderr.decode(errors='replace').strip()}")
+                on_progress=on_progress)
+            if code != 0 or not log.exists():
+                raise RuntimeError(f"vmaf chunk failed: {stderr}")
             data = json.loads(log.read_text())
             scores += [f["metrics"]["vmaf"] for f in data["frames"]]
             index += 1
     return _pool(scores, len(scores))
 
 
-def measure_raw(distorted: Path, ref, threads: int = 6) -> Score:
+def measure_raw(distorted: Path, ref, threads: int = 6, *, reporter=None,
+                detail: str = "") -> Score:
     def args(start, length):
         return ["-ss", str(start), "-t", str(length), "-i", str(distorted)]
-    return _run_chunks(ref, args, threads)
+    return _run_chunks(ref, args, threads, reporter, "vmaf", detail)
 
 
-def measure_ceiling(ref, threads: int = 6) -> Score:
+def measure_ceiling(ref, threads: int = 6, *, reporter=None,
+                    detail: str = "") -> Score:
     """The reference against itself: the highest score this content can reach."""
     def args(start, length):
         return _raw_input(ref, start, length)
-    return _run_chunks(ref, args, threads)
+    return _run_chunks(ref, args, threads, reporter, "vmaf-ceiling", detail)
 
 
 def normalize(raw: Score, ceiling: Score) -> Score:
