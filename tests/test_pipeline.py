@@ -1,4 +1,5 @@
 import logging
+import threading
 from pathlib import Path
 
 import pytest
@@ -536,6 +537,90 @@ def test_writeback_placement_failure_leaves_original_retired(monkeypatch,
     assert (tmp_path / "retired" / "v.mp4").read_bytes() == original
     assert (tmp_path / "work").exists()
     assert not any((tmp_path / "work").iterdir())
+
+
+def test_retire_chooses_and_moves_under_one_lock(monkeypatch, tmp_path):
+    source = _write_source(tmp_path)
+    held = []
+    real_move = pipeline.shutil.move
+
+    def watching_move(src, dst):
+        held.append(pipeline._RETIRE_LOCK.locked())
+        return real_move(src, dst)
+
+    monkeypatch.setattr(pipeline.shutil, "move", watching_move)
+
+    target = pipeline._retire(source, tmp_path / "retired")
+
+    assert held == [True]
+    assert target == tmp_path / "retired" / "v.mp4"
+
+
+def test_same_named_sources_retire_side_by_side(monkeypatch, tmp_path):
+    sources = []
+    for index, folder in enumerate(("a", "b")):
+        source = tmp_path / folder / "v.mp4"
+        source.parent.mkdir(parents=True)
+        source.write_bytes(f"source-{index}".encode())
+        sources.append(source)
+    store = Store(tmp_path / "s.jsonl")
+    score = Score(mean=95.0, p5=93.0, frames=100)
+
+    def fake_probe(path):
+        return MediaInfo(path=path, vcodec="h264", width=320, height=240,
+                         fps=25.0, duration=4.0, sar="1:1", has_audio=False)
+
+    def fake_reference(info, dest, count, seglen, reporter=None):
+        dest.write_bytes(b"reference")
+        return Reference(path=dest, width=320, height=240, fps=25.0, frames=1,
+                         source_bytes=40, intervals=[(0.4, 1.0)])
+
+    def fake_search(ref, floor_mean, floor_p5, preset, workdir, threads,
+                    reporter=None):
+        return SearchResult(crf=30, size=20, score=score, probes=1,
+                            ceiling=score, history=[])
+
+    def fake_encode(info, crf, dest, preset, reporter=None):
+        dest.write_bytes(b"enc")
+        return dest
+
+    # Both threads meet here on their retire move. Without a lock they have
+    # already chosen the same target name by the time they arrive, and the
+    # second move erases the first.
+    barrier = threading.Barrier(2)
+    real_move = pipeline.shutil.move
+
+    def gated_move(src, dst):
+        try:
+            barrier.wait(timeout=0.5)
+        except threading.BrokenBarrierError:
+            pass
+        return real_move(src, dst)
+
+    _classify_as_non_av1(monkeypatch)
+    monkeypatch.setattr(pipeline, "probe", fake_probe)
+    monkeypatch.setattr(pipeline, "build_reference", fake_reference)
+    monkeypatch.setattr(pipeline, "find_crf", fake_search)
+    monkeypatch.setattr(pipeline, "encode_full", fake_encode)
+    monkeypatch.setattr(pipeline.shutil, "move", gated_move)
+
+    config = _config(tmp_path)
+    results = {}
+    threads = [
+        threading.Thread(target=lambda p=path: results.__setitem__(
+            p, process(p, store, config)))
+        for path in sources]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    retired = sorted(path.name for path in (tmp_path / "retired").iterdir())
+    assert [record.status for record in results.values()] == [DONE, DONE]
+    assert retired == ["v.1.mp4", "v.mp4"]
+    assert {(tmp_path / "retired" / name).read_bytes() for name in retired} == {
+        b"source-0", b"source-1"}
+    assert sources[0].read_bytes() == sources[1].read_bytes() == b"enc"
 
 
 def test_size_gates_accept_exact_eighty_percent_boundaries(monkeypatch,

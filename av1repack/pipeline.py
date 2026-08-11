@@ -8,6 +8,7 @@ import hashlib
 import logging
 import os
 import shutil
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -21,6 +22,12 @@ from .state import (DONE, ERROR, QUALITY_FAIL, SIZE_FAIL, SKIPPED, Record,
 
 DRY_RUN_PREFIX = "dry run, "
 log = logging.getLogger(__name__)
+
+# The free-name probe and the move are one step: two threads retiring the same
+# basename would otherwise pick it twice and the second move would erase the
+# first. Retirement is a rename when --retire shares the source filesystem, so
+# holding the lock across the move costs nothing there.
+_RETIRE_LOCK = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -38,13 +45,14 @@ class Config:
 
 
 def _retire(source: Path, retire_dir: Path) -> Path:
-    retire_dir.mkdir(parents=True, exist_ok=True)
-    target = retire_dir / source.name
-    n = 1
-    while target.exists():
-        target = retire_dir / f"{source.stem}.{n}{source.suffix}"
-        n += 1
-    shutil.move(str(source), str(target))
+    with _RETIRE_LOCK:
+        retire_dir.mkdir(parents=True, exist_ok=True)
+        target = retire_dir / source.name
+        n = 1
+        while target.exists():
+            target = retire_dir / f"{source.stem}.{n}{source.suffix}"
+            n += 1
+        shutil.move(str(source), str(target))
     return target
 
 
