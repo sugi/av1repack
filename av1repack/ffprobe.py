@@ -73,6 +73,7 @@ def is_unambiguous_av1(path: Path) -> bool:
     if any(not isinstance(stream.get("disposition"), dict)
            or "attached_pic" not in stream["disposition"]
            or isinstance(stream["disposition"]["attached_pic"], bool)
+           or not isinstance(stream["disposition"]["attached_pic"], int)
            or stream["disposition"]["attached_pic"] not in {0, 1}
            for stream in streams):
         raise FfprobeError(f"invalid stream disposition metadata for {path}")

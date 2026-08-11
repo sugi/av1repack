@@ -123,6 +123,24 @@ def test_unambiguous_av1_rejects_untyped_additional_stream(monkeypatch,
         is_unambiguous_av1(path)
 
 
+@pytest.mark.parametrize("attached_pic", [0.0, 1.0])
+def test_unambiguous_av1_rejects_floating_attachment_state(monkeypatch,
+                                                            tmp_path,
+                                                            attached_pic):
+    path = tmp_path / "floating-attached-pic.mkv"
+    path.touch()
+    monkeypatch.setattr(ffprobe, "_ffprobe", lambda args: json.dumps({
+        "streams": [{
+            "codec_type": "video",
+            "codec_name": "av1",
+            "disposition": {"attached_pic": attached_pic},
+        }],
+    }))
+
+    with pytest.raises(FfprobeError, match="disposition metadata"):
+        is_unambiguous_av1(path)
+
+
 def test_probe_reads_display_rotation_from_named_side_data(rotated_clip):
     info = probe(rotated_clip)
 
