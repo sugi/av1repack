@@ -1,3 +1,6 @@
+import logging
+import threading
+
 import pytest
 
 from av1repack.cli import build_parser, find_candidates, main
@@ -152,6 +155,84 @@ def test_main_honours_the_batch_limit(monkeypatch, tmp_path):
           "--segments", "2", "--seglen", "1", "--batch", "2"])
 
     assert sum(Store(state).summary().values()) == 2
+
+
+def test_main_runs_the_selected_batch_at_once(monkeypatch, tmp_path):
+    media = tmp_path / "media"
+    media.mkdir()
+    for name in ("a.mp4", "b.mp4", "c.mp4", "d.mp4"):
+        (media / name).write_bytes(b"source")
+    state = tmp_path / "s.jsonl"
+    barrier = threading.Barrier(3, timeout=10)
+
+    def fake_process(path, store, config):
+        barrier.wait()
+        record = Record(path=str(path), status=DONE, note="handled")
+        store.put(record)
+        return record
+
+    monkeypatch.setattr("av1repack.cli.process", fake_process)
+
+    assert main(["--root", str(media), "--state", str(state),
+                 "--batch", "3"]) == 0
+    assert sum(Store(state).summary().values()) == 3
+
+
+def test_main_batch_zero_runs_every_candidate_at_once(monkeypatch, tmp_path):
+    media = tmp_path / "media"
+    media.mkdir()
+    for name in ("a.mp4", "b.mp4", "c.mp4", "d.mp4", "e.mp4"):
+        (media / name).write_bytes(b"source")
+    state = tmp_path / "s.jsonl"
+    barrier = threading.Barrier(5, timeout=10)
+
+    def fake_process(path, store, config):
+        barrier.wait()
+        record = Record(path=str(path), status=DONE, note="handled")
+        store.put(record)
+        return record
+
+    monkeypatch.setattr("av1repack.cli.process", fake_process)
+
+    assert main(["--root", str(media), "--state", str(state)]) == 0
+    assert sum(Store(state).summary().values()) == 5
+
+
+def test_main_reports_reclaimed_bytes_from_every_thread(monkeypatch, caplog,
+                                                         tmp_path):
+    media = tmp_path / "media"
+    media.mkdir()
+    for name in ("a.mp4", "b.mp4"):
+        (media / name).write_bytes(b"source")
+    state = tmp_path / "s.jsonl"
+    caplog.set_level(logging.INFO, logger="av1repack")
+
+    def fake_process(path, store, config):
+        record = Record(path=str(path), status=DONE, crf=30,
+                        orig_bytes=3_000_000_000, new_bytes=1_000_000_000,
+                        vmaf_mean=95.0, vmaf_p5=93.0, note="handled")
+        store.put(record)
+        return record
+
+    monkeypatch.setattr("av1repack.cli.process", fake_process)
+
+    assert main(["--root", str(media), "--state", str(state)]) == 0
+    assert "reclaimed: 4.00 GB" in caplog.text
+
+
+def test_main_handles_an_empty_candidate_list(monkeypatch, tmp_path):
+    media = tmp_path / "media"
+    media.mkdir()
+
+    monkeypatch.setattr(
+        "av1repack.cli.process",
+        lambda *args, **kwargs: pytest.fail("nothing should be processed"))
+
+    assert main(["--root", str(media), "--state", str(tmp_path / "s.jsonl")]) == 0
+
+
+def test_batch_help_describes_concurrency():
+    assert "at once" in build_parser().format_help()
 
 
 @pytest.mark.parametrize("note", [

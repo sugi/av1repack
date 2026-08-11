@@ -6,10 +6,11 @@ import logging
 import math
 import os
 import sys
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from .pipeline import Config, is_dry_run_record, process
-from .state import DONE, ERROR, Store
+from .state import DONE, ERROR, Record, Store
 
 VIDEO_SUFFIXES = {".mp4", ".m4v", ".mkv", ".ts", ".flv", ".webm", ".avi",
                   ".wmv", ".mov"}
@@ -74,7 +75,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--threads", type=_positive_int, default=6,
                         help="VMAF worker threads")
     parser.add_argument("--batch", type=_nonnegative_int, default=0,
-                        help="stop after N files (0 = no limit)")
+                        help="process this many candidates at once "
+                             "(0 = every candidate at once)")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--verbose", action="store_true")
     return parser
@@ -90,6 +92,21 @@ def _descendant_exclusions(root: Path, retire: Path, workdir: Path) -> set[Path]
     if root == retire or root == workdir:
         raise ValueError("--retire and --workdir must not equal --root")
     return {path for path in (retire, workdir) if path.is_relative_to(root)}
+
+
+def _run_candidate(path: Path, index: int, total: int, store: Store,
+                   config: Config) -> Record:
+    log.info("[%d/%d] start %s", index, total, path)
+    record = process(path, store, config)
+    if record.status == DONE and record.orig_bytes and record.new_bytes:
+        log.info("[%d/%d] %s done crf=%s %.1f%% of original vmaf=%.2f/%.2f",
+                 index, total, path, record.crf,
+                 record.new_bytes / record.orig_bytes * 100,
+                 record.vmaf_mean, record.vmaf_p5)
+    else:
+        log.info("[%d/%d] %s %s %s", index, total, path, record.status,
+                 record.note)
+    return record
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -129,16 +146,16 @@ def main(argv: list[str] | None = None) -> int:
     log.info("%d file(s) to consider", len(candidates))
 
     saved = 0
-    for index, path in enumerate(candidates, 1):
-        log.info("[%d/%d] %s", index, len(candidates), path)
-        record = process(path, store, config)
-        if record.status == DONE and record.orig_bytes and record.new_bytes:
-            saved += record.orig_bytes - record.new_bytes
-            log.info("  done crf=%s %.1f%% of original vmaf=%.2f/%.2f",
-                     record.crf, record.new_bytes / record.orig_bytes * 100,
-                     record.vmaf_mean, record.vmaf_p5)
-        else:
-            log.info("  %s %s", record.status, record.note)
+    if candidates:
+        # --batch is the concurrency: one worker per selected candidate.
+        with ThreadPoolExecutor(max_workers=len(candidates)) as pool:
+            futures = [pool.submit(_run_candidate, path, index,
+                                   len(candidates), store, config)
+                       for index, path in enumerate(candidates, 1)]
+            for future in as_completed(futures):
+                record = future.result()
+                if record.status == DONE and record.orig_bytes and record.new_bytes:
+                    saved += record.orig_bytes - record.new_bytes
 
     log.info("summary: %s", store.summary())
     log.info("reclaimed: %.2f GB", saved / 1e9)
