@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from pathlib import Path
 
+from .board import StatusBoard
 from .ffrun import Interrupted, stopping
 from .pipeline import Config, is_dry_run_record, process
 from .state import DONE, ERROR, Record, Store
@@ -120,7 +121,9 @@ def _stopping_on_signal():
 
 
 def _run_candidate(path: Path, index: int, total: int, store: Store,
-                   config: Config) -> Record | None:
+                   config: Config, board: StatusBoard) -> Record | None:
+    key = str(path)
+    board.update(key, f"{path.name} starting")
     log.info("[%d/%d] start %s", index, total, path)
     try:
         record = process(path, store, config)
@@ -128,6 +131,8 @@ def _run_candidate(path: Path, index: int, total: int, store: Store,
         log.warning("[%d/%d] %s interrupted, left unrecorded: %s",
                     index, total, path, exc)
         return None
+    finally:
+        board.remove(key)
     if record.status == DONE and record.orig_bytes and record.new_bytes:
         log.info("[%d/%d] %s done crf=%s %.1f%% of original vmaf=%.2f/%.2f",
                  index, total, path, record.crf,
@@ -141,8 +146,10 @@ def _run_candidate(path: Path, index: int, total: int, store: Store,
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    board = StatusBoard()
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
-                        format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
+                        format="%(asctime)s %(message)s", datefmt="%H:%M:%S",
+                        handlers=[board.handler()] if board.active else None)
 
     if not args.root.is_dir():
         log.error("--root must be an existing directory: %s", args.root)
@@ -161,7 +168,8 @@ def main(argv: list[str] | None = None) -> int:
                     max_percent=80.0, segments=args.segments,
                     seglen=args.seglen, workdir=args.workdir,
                     retire_dir=args.retire, threads=args.threads,
-                    dry_run=args.dry_run, preset_override=None)
+                    dry_run=args.dry_run, preset_override=None,
+                    progress_sink=board.update if board.active else None)
 
     done_aliases = store.legacy_done_m4v_aliases()
     try:
@@ -187,7 +195,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             with _stopping_on_signal():
                 futures = [pool.submit(_run_candidate, path, index,
-                                       len(candidates), store, config)
+                                       len(candidates), store, config, board)
                            for index, path in enumerate(candidates, 1)]
                 for future in as_completed(futures):
                     record = future.result()
@@ -201,6 +209,7 @@ def main(argv: list[str] | None = None) -> int:
             log.warning("stopping; files still running are left unrecorded")
         finally:
             pool.shutdown(wait=True, cancel_futures=True)
+            board.close()
 
     log.info("summary: %s", store.summary())
     log.info("reclaimed: %.2f GB", saved / 1e9)

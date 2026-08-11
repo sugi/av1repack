@@ -4,6 +4,7 @@ import threading
 
 import pytest
 
+import av1repack.cli as cli
 from av1repack.cli import build_parser, find_candidates, main
 from av1repack.ffrun import Interrupted, stopping
 from av1repack.state import DONE, ERROR, SKIPPED, Record, Store
@@ -249,6 +250,65 @@ def _one_candidate(tmp_path):
     media.mkdir()
     (media / "a.mp4").write_bytes(b"source")
     return media
+
+
+class _FakeBoard:
+    def __init__(self, active=True):
+        self.active = active
+        self.rows = []
+        self.removed = []
+        self.closed = False
+
+    def handler(self):
+        return logging.NullHandler()
+
+    def update(self, key, line):
+        self.rows.append((key, line))
+
+    def remove(self, key):
+        self.removed.append(key)
+
+    def close(self):
+        self.closed = True
+
+
+def test_main_drives_the_status_board_on_a_terminal(monkeypatch, tmp_path):
+    media = _one_candidate(tmp_path)
+    board = _FakeBoard()
+    monkeypatch.setattr(cli, "StatusBoard", lambda: board)
+
+    def fake_process(path, store, config):
+        config.progress_sink(str(path), "a.mp4 encode crf=30 50%")
+        record = Record(path=str(path), status=DONE, note="handled")
+        store.put(record)
+        return record
+
+    monkeypatch.setattr("av1repack.cli.process", fake_process)
+
+    assert main(["--root", str(media), "--state", str(tmp_path / "s.jsonl")]) == 0
+    assert board.rows == [(str(media / "a.mp4"), "a.mp4 starting"),
+                          (str(media / "a.mp4"), "a.mp4 encode crf=30 50%")]
+    assert board.removed == [str(media / "a.mp4")]
+    assert board.closed
+
+
+def test_main_leaves_progress_in_the_log_without_a_terminal(monkeypatch,
+                                                             tmp_path):
+    media = _one_candidate(tmp_path)
+    board = _FakeBoard(active=False)
+    monkeypatch.setattr(cli, "StatusBoard", lambda: board)
+    seen = []
+
+    def fake_process(path, store, config):
+        seen.append(config.progress_sink)
+        record = Record(path=str(path), status=DONE, note="handled")
+        store.put(record)
+        return record
+
+    monkeypatch.setattr("av1repack.cli.process", fake_process)
+
+    assert main(["--root", str(media), "--state", str(tmp_path / "s.jsonl")]) == 0
+    assert seen == [None]
 
 
 def test_main_installs_and_restores_stop_handlers(monkeypatch, tmp_path):

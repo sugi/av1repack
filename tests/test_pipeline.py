@@ -454,6 +454,26 @@ def test_every_stage_receives_a_reporter_named_after_the_file(monkeypatch,
     assert {reporter.label for reporter in seen.values()} == {"v.mp4"}
 
 
+def test_progress_lines_reach_the_configured_sink_with_the_file_key(monkeypatch,
+                                                                     tmp_path):
+    source = _write_source(tmp_path)
+    store = Store(tmp_path / "s.jsonl")
+    seen = []
+    _stub_success(monkeypatch, source)
+    stubbed_reference = pipeline.build_reference
+
+    def emitting_reference(info, dest, count, seglen, reporter=None):
+        reporter.emit("v.mp4 reference seg 1/2 50%")
+        return stubbed_reference(info, dest, count, seglen, reporter=reporter)
+
+    monkeypatch.setattr(pipeline, "build_reference", emitting_reference)
+    config = _config(tmp_path,
+                     progress_sink=lambda key, line: seen.append((key, line)))
+
+    assert process(source, store, config).status == DONE
+    assert seen == [(str(source), "v.mp4 reference seg 1/2 50%")]
+
+
 def test_a_real_run_logs_progress_for_each_stage(caplog, tmp_path):
     src = _make_media_clip(tmp_path, size="320x240", duration=4.0)
     store = Store(tmp_path / "s.jsonl")

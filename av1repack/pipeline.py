@@ -9,6 +9,7 @@ import logging
 import os
 import shutil
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -43,6 +44,9 @@ class Config:
     threads: int = 6
     dry_run: bool = False
     preset_override: int | None = None
+    # Set only when a live display owns the terminal; otherwise progress is
+    # logged like everything else.
+    progress_sink: Callable[[str, str], None] | None = None
 
 
 def _retire(source: Path, retire_dir: Path) -> Path:
@@ -81,7 +85,10 @@ def _process_file(path: Path, key: str, config: Config) -> Record:
         return Record(path=key, status=SKIPPED, note="already av1")
 
     destination = path
-    reporter = Reporter(path.name)
+    sink = config.progress_sink
+    reporter = Reporter(path.name,
+                        emit=None if sink is None else
+                        lambda line: sink(key, line))
 
     work = Path(config.workdir) / _work_identifier(key)
     try:
