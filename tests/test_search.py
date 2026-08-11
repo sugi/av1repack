@@ -2,6 +2,7 @@ import pytest
 
 from av1repack import search
 from av1repack.ffprobe import probe
+from av1repack.progress import Reporter
 from av1repack.quality import Score
 from av1repack.reference import build_reference
 from av1repack.search import SearchResult, find_crf
@@ -54,9 +55,9 @@ def test_workdir_is_left_clean(ref, tmp_path):
 def test_partial_candidate_is_removed_after_encode_failure(monkeypatch, tmp_path):
     work = tmp_path / "w"
     monkeypatch.setattr(search, "measure_ceiling",
-                        lambda ref, threads: Score(100.0, 100.0, 1))
+                        lambda ref, threads, reporter=None: Score(100.0, 100.0, 1))
 
-    def fail_encode(ref, crf, dest, preset):
+    def fail_encode(ref, crf, dest, preset, reporter=None):
         dest.write_bytes(b"partial encode")
         raise RuntimeError("encode failed")
 
@@ -71,9 +72,9 @@ def test_partial_candidate_is_removed_after_encode_failure(monkeypatch, tmp_path
 def test_candidate_is_removed_after_measurement_failure(monkeypatch, tmp_path):
     work = tmp_path / "w"
     monkeypatch.setattr(search, "measure_ceiling",
-                        lambda ref, threads: Score(100.0, 100.0, 1))
+                        lambda ref, threads, reporter=None: Score(100.0, 100.0, 1))
 
-    def encode(ref, crf, dest, preset):
+    def encode(ref, crf, dest, preset, reporter=None):
         dest.write_bytes(b"complete candidate")
         return dest
 
@@ -90,17 +91,39 @@ def test_candidate_is_removed_after_measurement_failure(monkeypatch, tmp_path):
 
 
 def _stub_external_operations(monkeypatch, scores):
-    def encode(ref, crf, dest, preset):
+    def encode(ref, crf, dest, preset, reporter=None):
         dest.write_bytes(f"probe {crf}".encode())
         return dest
 
-    def measure_raw(dest, ref, threads):
+    def measure_raw(dest, ref, threads, reporter=None, detail=""):
         return scores[int(dest.stem.removeprefix("probe_"))]
 
     monkeypatch.setattr(search, "encode_sample", encode)
     monkeypatch.setattr(search, "measure_raw", measure_raw)
     monkeypatch.setattr(search, "measure_ceiling",
-                        lambda ref, threads: Score(100.0, 100.0, 1))
+                        lambda ref, threads, reporter=None: Score(100.0, 100.0, 1))
+
+
+def test_search_names_the_trial_crf_in_progress_detail(monkeypatch, tmp_path):
+    seen = []
+    monkeypatch.setattr(search, "measure_ceiling",
+                        lambda ref, threads, reporter=None: Score(100.0, 100.0, 1))
+
+    def encode(ref, crf, dest, preset, reporter=None):
+        dest.write_bytes(b"probe")
+        return dest
+
+    def measure(dest, ref, threads, reporter=None, detail=""):
+        seen.append(detail)
+        return Score(95.0, 95.0, 1)
+
+    monkeypatch.setattr(search, "encode_sample", encode)
+    monkeypatch.setattr(search, "measure_raw", measure)
+
+    find_crf(object(), 90.0, 90.0, 10, tmp_path / "w", lo=10, hi=12,
+             reporter=Reporter("v.mp4", emit=lambda line: None))
+
+    assert set(seen) == {"crf=11", "crf=12"}
 
 
 def test_returns_largest_passing_crf_including_upper_bound(monkeypatch, tmp_path):

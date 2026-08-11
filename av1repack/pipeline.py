@@ -13,6 +13,7 @@ from pathlib import Path
 
 from .encoder import encode_full, output_format_for, preset_for
 from .ffprobe import FfprobeError, is_unambiguous_av1, probe
+from .progress import Reporter
 from .reference import build_reference
 from .search import find_crf
 from .state import (DONE, ERROR, QUALITY_FAIL, SIZE_FAIL, SKIPPED, Record,
@@ -65,15 +66,18 @@ def _process_file(path: Path, key: str, config: Config) -> Record:
         return Record(path=key, status=SKIPPED, note="already av1")
 
     destination = path
+    reporter = Reporter(path.name)
 
     work = Path(config.workdir) / _work_identifier(key)
     try:
         work.mkdir(parents=True, exist_ok=True)
         preset = config.preset_override or preset_for(info.width, info.height)
         ref = build_reference(info, work / "ref.yuv",
-                              count=config.segments, seglen=config.seglen)
+                              count=config.segments, seglen=config.seglen,
+                              reporter=reporter)
         result = find_crf(ref, config.floor_mean, config.floor_p5, preset,
-                          workdir=work, threads=config.threads)
+                          workdir=work, threads=config.threads,
+                          reporter=reporter)
 
         if result.crf is None:
             status = SKIPPED if config.dry_run else QUALITY_FAIL
@@ -100,7 +104,8 @@ def _process_file(path: Path, key: str, config: Config) -> Record:
                           note=f"{DRY_RUN_PREFIX}predicted {predicted:.1f}%")
 
         ref.path.unlink(missing_ok=True)      # freed before the full encode
-        encoded = encode_full(info, result.crf, work / f"full{path.suffix}", preset)
+        encoded = encode_full(info, result.crf, work / f"full{path.suffix}",
+                              preset, reporter=reporter)
         # The sample gate compared video bytes; this one compares whole files,
         # because what is being decided here is actual disk reclaimed.
         orig_size = path.stat().st_size

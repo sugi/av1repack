@@ -1,3 +1,4 @@
+import logging
 from pathlib import Path
 
 import pytest
@@ -48,18 +49,19 @@ def _stub_success(monkeypatch, source, *, source_bytes=40, sample_size=20,
                           ceiling=score, history=[])
     calls = {"search": 0, "encode": 0}
 
-    def fake_build_reference(got_info, dest, count, seglen):
+    def fake_build_reference(got_info, dest, count, seglen, reporter=None):
         assert got_info == info
         dest.write_bytes(b"reference")
         return Reference(path=dest, width=320, height=240, fps=25.0,
                          frames=1, source_bytes=source_bytes,
                          intervals=[(0.4, 1.0)])
 
-    def fake_find_crf(ref, floor_mean, floor_p5, preset, workdir, threads):
+    def fake_find_crf(ref, floor_mean, floor_p5, preset, workdir, threads,
+                      reporter=None):
         calls["search"] += 1
         return result
 
-    def fake_encode_full(got_info, crf, dest, preset):
+    def fake_encode_full(got_info, crf, dest, preset, reporter=None):
         assert got_info == info
         calls["encode"] += 1
         dest.write_bytes(b"e" * output_bytes)
@@ -291,7 +293,7 @@ def test_dry_run_quality_failure_is_nonterminal_and_real_run_retries(
                           ceiling=ceiling, history=[])
     calls = {"search": 0}
 
-    def fake_reference(got_info, dest, count, seglen):
+    def fake_reference(got_info, dest, count, seglen, reporter=None):
         dest.write_bytes(b"reference")
         return Reference(path=dest, width=320, height=240, fps=25.0,
                          frames=1, source_bytes=40, intervals=[(0.4, 1.0)])
@@ -397,7 +399,7 @@ def test_injected_pipeline_error_removes_all_per_file_work(monkeypatch, tmp_path
     _classify_as_non_av1(monkeypatch)
     monkeypatch.setattr(pipeline, "probe", lambda path: info)
 
-    def fail_after_writing(info, dest, count, seglen):
+    def fail_after_writing(info, dest, count, seglen, reporter=None):
         dest.write_bytes(b"partial-reference")
         (dest.parent / "partial.mkv").write_bytes(b"partial-candidate")
         raise RuntimeError("injected failure")
@@ -410,6 +412,56 @@ def test_injected_pipeline_error_removes_all_per_file_work(monkeypatch, tmp_path
     assert store.get(str(source)) == rec
     assert (tmp_path / "work").exists()
     assert not any((tmp_path / "work").iterdir())
+
+
+def test_every_stage_receives_a_reporter_named_after_the_file(monkeypatch,
+                                                               tmp_path):
+    source = _write_source(tmp_path)
+    store = Store(tmp_path / "s.jsonl")
+    seen = {}
+    info = MediaInfo(path=source, vcodec="h264", width=320, height=240,
+                     fps=25.0, duration=4.0, sar="1:1", has_audio=False)
+    score = Score(mean=95.0, p5=93.0, frames=100)
+
+    def fake_reference(got_info, dest, count, seglen, reporter=None):
+        seen["reference"] = reporter
+        dest.write_bytes(b"reference")
+        return Reference(path=dest, width=320, height=240, fps=25.0, frames=1,
+                         source_bytes=40, intervals=[(0.4, 1.0)])
+
+    def fake_search(ref, floor_mean, floor_p5, preset, workdir, threads,
+                    reporter=None):
+        seen["search"] = reporter
+        return SearchResult(crf=30, size=20, score=score, probes=1,
+                            ceiling=score, history=[])
+
+    def fake_encode(got_info, crf, dest, preset, reporter=None):
+        seen["encode"] = reporter
+        dest.write_bytes(b"e" * 50)
+        return dest
+
+    _classify_as_non_av1(monkeypatch)
+    monkeypatch.setattr(pipeline, "probe", lambda path: info)
+    monkeypatch.setattr(pipeline, "build_reference", fake_reference)
+    monkeypatch.setattr(pipeline, "find_crf", fake_search)
+    monkeypatch.setattr(pipeline, "encode_full", fake_encode)
+
+    assert process(source, store, _config(tmp_path)).status == DONE
+    assert set(seen) == {"reference", "search", "encode"}
+    assert {reporter.label for reporter in seen.values()} == {"v.mp4"}
+
+
+def test_a_real_run_logs_progress_for_each_stage(caplog, tmp_path):
+    src = _make_media_clip(tmp_path, size="320x240", duration=4.0)
+    store = Store(tmp_path / "s.jsonl")
+    caplog.set_level(logging.INFO, logger="av1repack.progress")
+
+    assert process(src, store, _config(tmp_path)).status == DONE
+    assert "v.mp4 reference seg 1/2" in caplog.text
+    assert "v.mp4 vmaf-ceiling chunk 1" in caplog.text
+    assert "v.mp4 sample crf=" in caplog.text
+    assert "v.mp4 vmaf crf=" in caplog.text
+    assert "v.mp4 encode crf=" in caplog.text
 
 
 def test_work_identifier_is_stable_and_file_specific():
