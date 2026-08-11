@@ -7,6 +7,7 @@ import pytest
 import av1repack.encoder as encoder
 from av1repack.encoder import EncodeError, encode_full, encode_sample, preset_for
 from av1repack.ffprobe import probe
+from av1repack.progress import Reporter
 from av1repack.reference import build_reference
 from tests.conftest import make_clip
 
@@ -40,8 +41,9 @@ def test_sample_encode_command_keeps_fixed_measured_settings(monkeypatch,
     calls = []
     ref = SimpleNamespace(path=tmp_path / "ref.yuv", width=320, height=240,
                           fps=25.0)
-    monkeypatch.setattr(encoder, "_run",
-                        lambda args, what: calls.append((args, what)))
+    monkeypatch.setattr(
+        encoder, "_run",
+        lambda args, what, on_progress=None: calls.append((args, what)))
 
     encode_sample(ref, crf=37, dest=tmp_path / "sample.mkv", preset=4)
 
@@ -117,8 +119,9 @@ def test_encode_full_preserves_rotation_and_coded_properties(rotated_clip,
 def test_full_encode_command_keeps_fixed_settings_without_scale_or_retime(
         monkeypatch, clip_with_audio, tmp_path):
     calls = []
-    monkeypatch.setattr(encoder, "_run",
-                        lambda args, what: calls.append((args, what)))
+    monkeypatch.setattr(
+        encoder, "_run",
+        lambda args, what, on_progress=None: calls.append((args, what)))
 
     encode_full(probe(clip_with_audio), crf=37, dest=tmp_path / "out.mkv",
                 preset=4)
@@ -136,8 +139,9 @@ def test_full_encode_command_keeps_fixed_settings_without_scale_or_retime(
 def test_full_encode_command_keeps_silent_branch_fixed(monkeypatch, tmp_path):
     calls = []
     info = SimpleNamespace(path=tmp_path / "silent.mp4", has_audio=False)
-    monkeypatch.setattr(encoder, "_run",
-                        lambda args, what: calls.append((args, what)))
+    monkeypatch.setattr(
+        encoder, "_run",
+        lambda args, what, on_progress=None: calls.append((args, what)))
 
     encode_full(info, crf=37, dest=tmp_path / "silent.mkv", preset=4)
 
@@ -154,6 +158,30 @@ def test_encode_full_without_audio_stays_silent(tmp_path):
     src = make_clip(tmp_path / "src.mp4", duration=2.0, audio=False)
     out = encode_full(probe(src), crf=45, dest=tmp_path / "f.mkv", preset=10)
     assert probe(out).has_audio is False
+
+
+def test_encode_full_reports_progress_for_the_stage(tmp_path):
+    src = make_clip(tmp_path / "src.mp4", duration=2.0)
+    lines = []
+
+    encode_full(probe(src), crf=50, dest=tmp_path / "f.mkv", preset=12,
+                reporter=Reporter("src.mp4", emit=lines.append))
+
+    assert lines
+    assert all(line.startswith("src.mp4 encode crf=50 ") for line in lines)
+    assert lines[-1].startswith("src.mp4 encode crf=50 done ")
+
+
+def test_encode_sample_reports_progress_for_the_stage(tmp_path):
+    src = make_clip(tmp_path / "src.mp4", duration=4.0)
+    ref = build_reference(probe(src), tmp_path / "ref.yuv", count=2, seglen=1.0)
+    lines = []
+
+    encode_sample(ref, crf=50, dest=tmp_path / "s.mkv", preset=12,
+                  reporter=Reporter("src.mp4", emit=lines.append))
+
+    assert lines
+    assert all(line.startswith("src.mp4 sample crf=50 ") for line in lines)
 
 
 def test_encode_raises_on_bad_input(tmp_path):

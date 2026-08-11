@@ -3,6 +3,7 @@ import subprocess
 import pytest
 
 from av1repack.ffprobe import probe
+from av1repack.progress import Reporter
 from av1repack.reference import Reference, build_reference, segment_starts
 from tests.conftest import make_clip
 
@@ -46,6 +47,18 @@ def test_build_reference_is_reused_when_it_already_exists(tmp_path):
     second = build_reference(info, tmp_path / "ref.yuv", count=2, seglen=1.0)
     assert second.path.stat().st_mtime_ns == mtime
     assert second.frames == first.frames
+
+
+def test_build_reference_reports_one_stage_per_segment(tmp_path):
+    src = make_clip(tmp_path / "src.mp4", size="320x240", fps=25, duration=4.0)
+    lines = []
+
+    build_reference(probe(src), tmp_path / "ref.yuv", count=2, seglen=1.0,
+                    reporter=Reporter("src.mp4", emit=lines.append))
+
+    assert [line for line in lines if " seg 1/2 " in line]
+    assert [line for line in lines if " seg 2/2 " in line]
+    assert all(line.startswith("src.mp4 reference seg ") for line in lines)
 
 
 def test_rotated_reference_uses_non_autorotated_coded_geometry(rotated_clip,

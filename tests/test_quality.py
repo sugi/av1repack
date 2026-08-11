@@ -4,6 +4,7 @@ import pytest
 
 import av1repack.quality as quality
 from av1repack.ffprobe import probe
+from av1repack.progress import Reporter
 from av1repack.quality import (Score, chunk_frames, measure_ceiling, measure_raw,
                                normalize)
 from av1repack.reference import build_reference
@@ -47,15 +48,15 @@ def test_measure_covers_every_frame(ref, tmp_path):
 def test_forced_multi_chunk_raw_and_ceiling_cover_every_frame(monkeypatch, ref,
                                                                tmp_path):
     enc = _encode(ref, 40, tmp_path / "e.mkv")
-    real_run = subprocess.run
+    real_run = quality.ffrun.run
     calls = []
 
-    def recording_run(*args, **kwargs):
-        calls.append(args[0])
-        return real_run(*args, **kwargs)
+    def recording_run(args, **kwargs):
+        calls.append(args)
+        return real_run(args, **kwargs)
 
     monkeypatch.setattr(quality, "chunk_frames", lambda width, height: 20)
-    monkeypatch.setattr(quality.subprocess, "run", recording_run)
+    monkeypatch.setattr(quality.ffrun, "run", recording_run)
 
     raw = measure_raw(enc, ref)
     raw_chunks = len(calls)
@@ -75,6 +76,26 @@ def test_higher_crf_scores_lower(ref, tmp_path):
     poor = measure_raw(_encode(ref, 55, tmp_path / "poor.mkv"), ref)
     assert good.mean > poor.mean
     assert good.p5 > poor.p5
+
+
+def test_measure_raw_reports_the_chunk_number(ref, tmp_path):
+    enc = _encode(ref, 40, tmp_path / "e.mkv")
+    lines = []
+
+    measure_raw(enc, ref, reporter=Reporter("src.mp4", emit=lines.append),
+                detail="crf=40")
+
+    assert lines
+    assert all(line.startswith("src.mp4 vmaf crf=40 chunk 1 ") for line in lines)
+
+
+def test_measure_ceiling_reports_its_own_stage(ref):
+    lines = []
+
+    measure_ceiling(ref, reporter=Reporter("src.mp4", emit=lines.append))
+
+    assert lines
+    assert all(line.startswith("src.mp4 vmaf-ceiling chunk 1 ") for line in lines)
 
 
 def test_normalize_lifts_a_perfect_match_to_100(ref):
