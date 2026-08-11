@@ -1,8 +1,30 @@
 import io
 import subprocess
 
+import pytest
+
 import av1repack.ffrun as ffrun
 from tests.conftest import make_clip
+
+
+class _FakeProc:
+    def __init__(self, returncode=0, stderr=b""):
+        self.returncode = returncode
+        self.stderr = io.BytesIO(stderr)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def _fake_popen(returncode=0, log_text=b"", seen=None):
+    def popen(args, stdout=None, stderr=None, pass_fds=()):
+        if seen is not None:
+            seen.append(list(args))
+        return _FakeProc(returncode, log_text)
+    return popen
 
 
 def _encode_args(src, dest):
@@ -65,32 +87,55 @@ def test_run_writes_stdout_where_the_caller_asks(tmp_path):
     assert dest.stat().st_size % frame_bytes == 0
 
 
-def test_run_adds_the_progress_option_only_when_asked(monkeypatch):
+def test_diagnostics_shaped_like_progress_fields_stay_in_the_log(monkeypatch):
+    noise = (b"out_time=00:00:01.000000\n"
+             b"progress=end\n"
+             b"speed=0\n")
+    monkeypatch.setattr(ffrun.subprocess, "Popen", _fake_popen(1, noise))
+    blocks = []
+
+    code, stderr = ffrun.run(["ffmpeg", "-i", "a.mp4", "out.mkv"],
+                             on_progress=blocks.append)
+
+    assert code == 1
+    assert blocks == []
+    assert stderr == noise.decode().strip()
+
+
+def test_a_failing_progress_callback_does_not_stall_the_run(tmp_path):
+    src = make_clip(tmp_path / "src.mp4", duration=2.0)
+
+    def explode(fields):
+        raise ValueError("reporting is broken")
+
+    code, _ = ffrun.run(_encode_args(src, tmp_path / "out.mkv"),
+                        on_progress=explode)
+
+    assert code == 0
+    assert (tmp_path / "out.mkv").stat().st_size > 0
+
+
+def test_run_reports_a_signal_death_as_an_interruption(monkeypatch):
+    monkeypatch.setattr(ffrun.subprocess, "Popen", _fake_popen(-2))
+
+    with pytest.raises(ffrun.Interrupted, match="signal 2"):
+        ffrun.run(["ffmpeg", "-i", "a.mp4", "out.mkv"])
+
+
+def test_run_gives_progress_its_own_descriptor_only_when_asked(monkeypatch):
     seen = []
-
-    class FakeProc:
-        def __init__(self):
-            self.returncode = 0
-            self.stderr = io.BytesIO(b"boom\n")
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            return False
-
-    def fake_popen(args, stdout=None, stderr=None):
-        seen.append(list(args))
-        return FakeProc()
-
-    monkeypatch.setattr(ffrun.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(ffrun.subprocess, "Popen",
+                        _fake_popen(0, b"boom\n", seen))
 
     plain = ffrun.run(["ffmpeg", "-i", "a.mp4", "out.mkv"])
     ffrun.run(["ffmpeg", "-i", "a.mp4", "out.mkv"], on_progress=lambda f: None)
 
     assert plain == (0, "boom")
     assert seen[0] == ["ffmpeg", "-i", "a.mp4", "out.mkv"]
-    assert seen[1] == ["ffmpeg", "-progress", "pipe:2", "-i", "a.mp4", "out.mkv"]
+    assert seen[1][:2] == ["ffmpeg", "-progress"]
+    assert seen[1][2].startswith("pipe:")
+    assert int(seen[1][2].removeprefix("pipe:")) > 2
+    assert seen[1][3:] == ["-i", "a.mp4", "out.mkv"]
 
 
 def test_stdout_is_never_a_pipe_by_default():

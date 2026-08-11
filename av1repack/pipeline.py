@@ -14,6 +14,7 @@ from pathlib import Path
 
 from .encoder import encode_full, output_format_for, preset_for
 from .ffprobe import FfprobeError, is_unambiguous_av1, probe
+from .ffrun import Interrupted, stopping
 from .progress import Reporter
 from .reference import build_reference
 from .search import find_crf
@@ -58,6 +59,12 @@ def _retire(source: Path, retire_dir: Path) -> Path:
 
 def _work_identifier(key: str) -> str:
     return hashlib.sha256(os.fsencode(key)).hexdigest()
+
+
+def _reraise_if_stopping(exc: Exception) -> None:
+    """A tool that died because the run was stopped says nothing about the file."""
+    if stopping.is_set():
+        raise Interrupted(f"{type(exc).__name__}: {exc}") from exc
 
 
 def is_dry_run_record(record: Record | None) -> bool:
@@ -151,9 +158,13 @@ def process(path: Path, store: Store, config: Config) -> Record:
 
     try:
         record = _process_file(path, key, config)
+    except Interrupted:
+        raise
     except FfprobeError as exc:
+        _reraise_if_stopping(exc)
         record = Record(path=key, status=ERROR, note=str(exc))
     except Exception as exc:
+        _reraise_if_stopping(exc)
         # One bad file must not stop a batch; retain the reason for recovery.
         record = Record(path=key, status=ERROR,
                         note=f"{type(exc).__name__}: {exc}")

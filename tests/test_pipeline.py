@@ -5,7 +5,9 @@ from pathlib import Path
 import pytest
 
 import av1repack.pipeline as pipeline
-from av1repack.ffprobe import MediaInfo
+from av1repack.encoder import EncodeError
+from av1repack.ffprobe import FfprobeError, MediaInfo
+from av1repack.ffrun import Interrupted, stopping
 from av1repack.pipeline import Config, process
 from av1repack.quality import Score
 from av1repack.reference import Reference
@@ -537,6 +539,63 @@ def test_writeback_placement_failure_leaves_original_retired(monkeypatch,
     assert (tmp_path / "retired" / "v.mp4").read_bytes() == original
     assert (tmp_path / "work").exists()
     assert not any((tmp_path / "work").iterdir())
+
+
+def test_an_interrupted_ffmpeg_leaves_no_terminal_record(monkeypatch, tmp_path):
+    source = _write_source(tmp_path)
+    store = Store(tmp_path / "s.jsonl")
+    _stub_success(monkeypatch, source)
+    monkeypatch.setattr(
+        pipeline, "encode_full",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            Interrupted("ffmpeg killed by signal 2")))
+
+    with pytest.raises(Interrupted):
+        process(source, store, _config(tmp_path))
+
+    assert store.get(str(source)) is None
+    assert source.exists()
+    assert not any((tmp_path / "work").iterdir())
+
+
+@pytest.mark.parametrize("failure", [
+    EncodeError("full encode crf=30: killed"),
+    FfprobeError("ffprobe died"),
+    RuntimeError("vmaf chunk failed: killed"),
+])
+def test_a_failure_while_stopping_is_not_a_terminal_record(monkeypatch,
+                                                            tmp_path, failure):
+    source = _write_source(tmp_path)
+    store = Store(tmp_path / "s.jsonl")
+    _stub_success(monkeypatch, source)
+    monkeypatch.setattr(
+        pipeline, "encode_full",
+        lambda *args, **kwargs: (_ for _ in ()).throw(failure))
+    stopping.set()
+    try:
+        with pytest.raises(Interrupted):
+            process(source, store, _config(tmp_path))
+    finally:
+        stopping.clear()
+
+    assert store.get(str(source)) is None
+    assert source.exists()
+
+
+def test_a_failure_outside_a_stop_is_still_recorded(monkeypatch, tmp_path):
+    source = _write_source(tmp_path)
+    store = Store(tmp_path / "s.jsonl")
+    _stub_success(monkeypatch, source)
+    monkeypatch.setattr(
+        pipeline, "encode_full",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            EncodeError("full encode crf=30: broken input")))
+
+    record = process(source, store, _config(tmp_path))
+
+    assert record.status == ERROR
+    assert "broken input" in record.note
+    assert store.get(str(source)) == record
 
 
 def test_retire_chooses_and_moves_under_one_lock(monkeypatch, tmp_path):

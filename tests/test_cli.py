@@ -1,9 +1,11 @@
 import logging
+import signal
 import threading
 
 import pytest
 
 from av1repack.cli import build_parser, find_candidates, main
+from av1repack.ffrun import Interrupted, stopping
 from av1repack.state import DONE, ERROR, SKIPPED, Record, Store
 from tests.conftest import make_clip
 
@@ -218,6 +220,130 @@ def test_main_reports_reclaimed_bytes_from_every_thread(monkeypatch, caplog,
 
     assert main(["--root", str(media), "--state", str(state)]) == 0
     assert "reclaimed: 4.00 GB" in caplog.text
+
+
+def test_main_leaves_interrupted_candidates_unrecorded(monkeypatch, tmp_path):
+    media = tmp_path / "media"
+    media.mkdir()
+    for name in ("a.mp4", "b.mp4"):
+        (media / name).write_bytes(b"source")
+    state = tmp_path / "s.jsonl"
+
+    def fake_process(path, store, config):
+        if path.name == "a.mp4":
+            raise Interrupted("ffmpeg killed by signal 2")
+        record = Record(path=str(path), status=DONE, note="handled")
+        store.put(record)
+        return record
+
+    monkeypatch.setattr("av1repack.cli.process", fake_process)
+
+    assert main(["--root", str(media), "--state", str(state)]) == 1
+    reloaded = Store(state)
+    assert reloaded.get(str(media / "a.mp4")) is None
+    assert reloaded.get(str(media / "b.mp4")).note == "handled"
+
+
+def _one_candidate(tmp_path):
+    media = tmp_path / "media"
+    media.mkdir()
+    (media / "a.mp4").write_bytes(b"source")
+    return media
+
+
+def test_main_installs_and_restores_stop_handlers(monkeypatch, tmp_path):
+    media = _one_candidate(tmp_path)
+    before = {number: signal.getsignal(number)
+              for number in (signal.SIGINT, signal.SIGTERM)}
+    during = []
+
+    def fake_process(path, store, config):
+        during.append({number: signal.getsignal(number) for number in before})
+        record = Record(path=str(path), status=DONE, note="handled")
+        store.put(record)
+        return record
+
+    monkeypatch.setattr("av1repack.cli.process", fake_process)
+
+    assert main(["--root", str(media), "--state", str(tmp_path / "s.jsonl")]) == 0
+    assert during and all(during[0][number] is not before[number]
+                          for number in before)
+    assert {number: signal.getsignal(number) for number in before} == before
+
+
+def test_the_installed_handler_marks_the_run_as_stopping(monkeypatch, tmp_path):
+    media = _one_candidate(tmp_path)
+    captured = []
+
+    def fake_process(path, store, config):
+        captured.append(signal.getsignal(signal.SIGINT))
+        record = Record(path=str(path), status=DONE, note="handled")
+        store.put(record)
+        return record
+
+    monkeypatch.setattr("av1repack.cli.process", fake_process)
+    main(["--root", str(media), "--state", str(tmp_path / "s.jsonl")])
+
+    assert not stopping.is_set()
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            captured[0](signal.SIGINT, None)
+        assert stopping.is_set()
+    finally:
+        stopping.clear()
+
+
+def test_main_reports_an_interrupted_run(monkeypatch, caplog, tmp_path):
+    media = _one_candidate(tmp_path)
+    caplog.set_level(logging.WARNING, logger="av1repack")
+
+    def fake_process(path, store, config):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("av1repack.cli.process", fake_process)
+
+    assert main(["--root", str(media), "--state", str(tmp_path / "s.jsonl")]) == 1
+    assert "stopping" in caplog.text
+    assert Store(tmp_path / "s.jsonl").get(str(media / "a.mp4")) is None
+
+
+def test_main_warns_when_the_concurrency_gets_large(monkeypatch, caplog,
+                                                      tmp_path):
+    media = tmp_path / "media"
+    media.mkdir()
+    for index in range(9):
+        (media / f"{index}.mp4").write_bytes(b"source")
+    caplog.set_level(logging.WARNING, logger="av1repack")
+
+    def fake_process(path, store, config):
+        record = Record(path=str(path), status=DONE, note="handled")
+        store.put(record)
+        return record
+
+    monkeypatch.setattr("av1repack.cli.process", fake_process)
+
+    assert main(["--root", str(media), "--state", str(tmp_path / "s.jsonl"),
+                 "--threads", "6"]) == 0
+    assert "running 9 file(s) at once: 54 VMAF threads" in caplog.text
+
+
+def test_main_does_not_warn_for_a_small_batch(monkeypatch, caplog, tmp_path):
+    media = tmp_path / "media"
+    media.mkdir()
+    for index in range(9):
+        (media / f"{index}.mp4").write_bytes(b"source")
+    caplog.set_level(logging.WARNING, logger="av1repack")
+
+    def fake_process(path, store, config):
+        record = Record(path=str(path), status=DONE, note="handled")
+        store.put(record)
+        return record
+
+    monkeypatch.setattr("av1repack.cli.process", fake_process)
+
+    assert main(["--root", str(media), "--state", str(tmp_path / "s.jsonl"),
+                 "--batch", "4"]) == 0
+    assert "at once" not in caplog.text
 
 
 def test_main_handles_an_empty_candidate_list(monkeypatch, tmp_path):
