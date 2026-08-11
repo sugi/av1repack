@@ -89,6 +89,27 @@ def test_measure_raw_reports_the_chunk_number(ref, tmp_path):
     assert all(line.startswith("src.mp4 vmaf crf=40 chunk 1 ") for line in lines)
 
 
+def test_chunk_progress_totals_match_the_frames_each_chunk_covers(
+        monkeypatch, ref, tmp_path):
+    enc = _encode(ref, 40, tmp_path / "e.mkv")
+    totals = []
+
+    class _CapturingReporter:
+        label = "src.mp4"
+
+        def stage(self, name, *, total=None, detail=""):
+            totals.append((detail, total))
+            return lambda fields: None
+
+    monkeypatch.setattr(quality, "chunk_frames", lambda width, height: 40)
+
+    measure_raw(enc, ref, reporter=_CapturingReporter())
+
+    assert 40 < ref.frames <= 80          # the fixture is two 1s segments
+    assert totals == [("chunk 1", 40 / ref.fps),
+                      ("chunk 2", (ref.frames - 40) / ref.fps)]
+
+
 def test_measure_ceiling_reports_its_own_stage(ref):
     lines = []
 

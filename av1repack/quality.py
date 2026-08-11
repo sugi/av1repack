@@ -70,8 +70,11 @@ def _run_chunks(ref, distorted_args, threads: int, reporter=None,
             )
             on_progress = None
             if reporter is not None:
+                # The last chunk stops at the end of the clip, so its progress
+                # is measured against what it actually covers, not the budget.
+                covered = min((index + 1) * step, ref.frames) - index * step
                 on_progress = reporter.stage(
-                    stage, total=length,
+                    stage, total=covered / ref.fps,
                     detail=f"{detail} chunk {index + 1}".strip())
             code, stderr = ffrun.run(
                 ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
