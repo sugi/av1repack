@@ -63,10 +63,7 @@ def _process_file(path: Path, key: str, config: Config) -> Record:
     if info.vcodec == "av1":
         return Record(path=key, status=SKIPPED, note="already av1")
 
-    destination = path.with_suffix(".m4v")
-    if destination != path and destination.exists():
-        return Record(path=key, status=ERROR,
-                      note=f"destination exists: {destination}")
+    destination = path
 
     work = Path(config.workdir) / _work_identifier(key)
     try:

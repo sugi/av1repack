@@ -121,11 +121,12 @@ def test_first_av1_with_second_real_video_errors_not_skips(av1_then_h264_clip,
 def test_success_replaces_the_file_and_retires_the_original(tmp_path):
     src = _make_media_clip(tmp_path, size="320x240", duration=4.0)
     store = Store(tmp_path / "s.jsonl")
+
     rec = process(src, store, _config(tmp_path))
+
     assert rec.status == DONE
-    replaced = src.with_suffix(".m4v")
-    assert replaced.exists()
-    assert not src.exists()
+    assert src.exists()
+    assert src.suffix == ".mp4"
     assert (tmp_path / "retired" / "v.mp4").exists()
     assert rec.new_bytes < rec.orig_bytes
 
@@ -153,11 +154,10 @@ def test_already_recorded_file_is_not_reprocessed(tmp_path):
     src = _make_media_clip(tmp_path, duration=4.0)
     store = Store(tmp_path / "s.jsonl")
     process(src, store, _config(tmp_path))
-    replaced = src.with_suffix(".m4v")
-    mtime = replaced.stat().st_mtime_ns
-    again = process(replaced, store, _config(tmp_path))
-    assert again.status == SKIPPED
-    assert replaced.stat().st_mtime_ns == mtime
+    mtime = src.stat().st_mtime_ns
+    again = process(src, store, _config(tmp_path))
+    assert again.status == DONE
+    assert src.stat().st_mtime_ns == mtime
 
 
 def test_missing_file_records_an_error(tmp_path):
@@ -200,36 +200,18 @@ def test_workdir_is_emptied_afterwards(tmp_path):
     assert not any(work.iterdir())
 
 
-def test_existing_destination_records_error_without_changing_files(monkeypatch,
-                                                                    tmp_path):
-    source = _write_source(tmp_path)
-    destination = source.with_suffix(".m4v")
-    destination.write_bytes(b"sentinel-destination")
+def test_non_av1_mp4_input_can_replace_itself(monkeypatch, tmp_path):
+    source = _write_source(tmp_path, name="v.mp4")
     original = source.read_bytes()
     store = Store(tmp_path / "s.jsonl")
     calls = _stub_success(monkeypatch, source)
 
     rec = process(source, store, _config(tmp_path))
 
-    assert rec.status == ERROR
-    assert source.read_bytes() == original
-    assert destination.read_bytes() == b"sentinel-destination"
-    assert not (tmp_path / "retired").exists()
-    assert calls == {"search": 0, "encode": 0}
-    assert store.get(str(source)) == rec
-
-
-def test_non_av1_m4v_input_can_replace_itself(monkeypatch, tmp_path):
-    source = _write_source(tmp_path, name="v.m4v")
-    original = source.read_bytes()
-    store = Store(tmp_path / "s.jsonl")
-    _stub_success(monkeypatch, source)
-
-    rec = process(source, store, _config(tmp_path))
-
     assert rec.status == DONE
     assert source.read_bytes() == b"e" * 50
-    assert (tmp_path / "retired" / "v.m4v").read_bytes() == original
+    assert (tmp_path / "retired" / "v.mp4").read_bytes() == original
+    assert calls == {"search": 1, "encode": 1}
 
 
 def test_dry_run_record_does_not_block_later_dry_run_or_real_run(monkeypatch,
@@ -420,7 +402,7 @@ def test_cleanup_failure_after_writeback_is_visible_without_changing_done(
 
     assert rec.status == DONE
     assert store.get(str(source)).status == DONE
-    assert source.with_suffix(".m4v").exists()
+    assert source.exists()
     assert "cleanup denied" in caplog.text
     assert pipeline._work_identifier(str(source)) in caplog.text
 
