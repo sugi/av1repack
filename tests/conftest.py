@@ -47,6 +47,28 @@ def av1_clip(tmp_path):
 
 
 @pytest.fixture
+def av1_vfr_clip(tmp_path):
+    dest = tmp_path / "av1_vfr.mkv"
+    first = tmp_path / "av1_24.mkv"
+    second = tmp_path / "av1_30.mkv"
+    for source, fps in ((first, 24), (second, 30)):
+        _run(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+              "-f", "lavfi", "-i",
+              f"testsrc2=size=160x120:rate={fps}:duration=1",
+              "-c:v", "libsvtav1", "-preset", "12", "-crf", "50",
+              "-pix_fmt", "yuv420p", str(source)])
+    parts = tmp_path / "av1_vfr.txt"
+    parts.write_text(f"file '{first}'\nfile '{second}'\n")
+    _run(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+          "-f", "concat", "-safe", "0", "-i", str(parts), "-c", "copy",
+          str(dest)])
+    first.unlink()
+    second.unlink()
+    parts.unlink()
+    return dest
+
+
+@pytest.fixture
 def rotated_clip(tmp_path):
     base = make_clip(tmp_path / "coded.mp4", sar="4/3")
     dest = tmp_path / "rotated.mp4"
@@ -126,5 +148,19 @@ def multi_video_clip(tmp_path):
           "-f", "lavfi", "-i",
           "testsrc2=size=128x96:rate=25:duration=1",
           "-map", "0:v:0", "-map", "1:v:0", "-c:v", "libx264",
+          "-pix_fmt", "yuv420p", str(dest)])
+    return dest
+
+
+@pytest.fixture
+def av1_then_h264_clip(tmp_path):
+    dest = tmp_path / "av1_then_h264.mkv"
+    _run(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+          "-f", "lavfi", "-i",
+          "testsrc2=size=160x120:rate=25:duration=1",
+          "-f", "lavfi", "-i",
+          "testsrc2=size=128x96:rate=25:duration=1",
+          "-map", "0:v:0", "-map", "1:v:0", "-c:v:0", "libsvtav1",
+          "-preset:v:0", "12", "-crf:v:0", "50", "-c:v:1", "libx264",
           "-pix_fmt", "yuv420p", str(dest)])
     return dest

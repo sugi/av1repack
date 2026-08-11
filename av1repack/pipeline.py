@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .encoder import encode_full, preset_for
-from .ffprobe import FfprobeError, probe
+from .ffprobe import FfprobeError, is_unambiguous_av1, probe
 from .reference import build_reference
 from .search import find_crf
 from .state import (DONE, ERROR, QUALITY_FAIL, SIZE_FAIL, SKIPPED, Record,
@@ -57,6 +57,8 @@ def is_dry_run_record(record: Record | None) -> bool:
 
 
 def _process_file(path: Path, key: str, config: Config) -> Record:
+    if is_unambiguous_av1(path):
+        return Record(path=key, status=SKIPPED, note="already av1")
     info = probe(path)
     if info.vcodec == "av1":
         return Record(path=key, status=SKIPPED, note="already av1")

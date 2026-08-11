@@ -50,6 +50,32 @@ def _json(args: list[str], path: Path) -> dict:
     return data
 
 
+def is_unambiguous_av1(path: Path) -> bool:
+    path = Path(path)
+    if not path.exists():
+        raise FfprobeError(f"no such file: {path}")
+    data = _json([
+        "-show_entries", "stream=codec_type,codec_name:stream_disposition",
+        "-of", "json", str(path),
+    ], path)
+    streams = data.get("streams")
+    if not isinstance(streams, list) or any(not isinstance(stream, dict)
+                                            for stream in streams):
+        raise FfprobeError(f"invalid stream metadata for {path}")
+    if any(not isinstance(stream.get("disposition", {}), dict)
+           for stream in streams):
+        raise FfprobeError(f"invalid stream disposition metadata for {path}")
+    real_videos = [stream for stream in streams
+                   if stream.get("codec_type") == "video"
+                   and not stream.get("disposition", {}).get("attached_pic", 0)]
+    if len(real_videos) != 1:
+        return False
+    codec = real_videos[0].get("codec_name")
+    if not isinstance(codec, str) or not codec or codec == "N/A":
+        raise FfprobeError(f"invalid codec_name for {path}: {codec!r}")
+    return codec == "av1"
+
+
 def _rate(value, field: str, path: Path) -> Fraction:
     try:
         rate = Fraction(str(value))

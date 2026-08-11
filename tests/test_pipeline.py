@@ -35,6 +35,10 @@ def _write_source(tmp_path, name="v.mp4", size=100):
     return source
 
 
+def _classify_as_non_av1(monkeypatch):
+    monkeypatch.setattr(pipeline, "is_unambiguous_av1", lambda path: False)
+
+
 def _stub_success(monkeypatch, source, *, source_bytes=40, sample_size=20,
                   output_bytes=50):
     info = MediaInfo(path=source, vcodec="h264", width=320, height=240,
@@ -61,6 +65,7 @@ def _stub_success(monkeypatch, source, *, source_bytes=40, sample_size=20,
         dest.write_bytes(b"e" * output_bytes)
         return dest
 
+    _classify_as_non_av1(monkeypatch)
     monkeypatch.setattr(pipeline, "probe", lambda path: info)
     monkeypatch.setattr(pipeline, "build_reference", fake_build_reference)
     monkeypatch.setattr(pipeline, "find_crf", fake_find_crf)
@@ -73,6 +78,44 @@ def test_av1_input_is_skipped(av1_clip, tmp_path):
     rec = process(av1_clip, store, _config(tmp_path))
     assert rec.status == SKIPPED
     assert av1_clip.exists()
+
+
+def test_vfr_av1_skips_before_validation_without_creating_pipeline_paths(
+        av1_vfr_clip, tmp_path):
+    store = Store(tmp_path / "s.jsonl")
+
+    rec = process(av1_vfr_clip, store, _config(tmp_path))
+
+    assert rec.status == SKIPPED
+    assert rec.note == "already av1"
+    assert store.get(str(av1_vfr_clip)) == rec
+    assert av1_vfr_clip.exists()
+    assert not av1_vfr_clip.with_suffix(".m4v").exists()
+    assert not (tmp_path / "work").exists()
+    assert not (tmp_path / "retired").exists()
+
+
+def test_non_av1_vfr_errors_before_sampling_or_encoding(vfr_clip, tmp_path):
+    store = Store(tmp_path / "s.jsonl")
+
+    rec = process(vfr_clip, store, _config(tmp_path))
+
+    assert rec.status == ERROR
+    assert "variable frame rate" in rec.note
+    assert vfr_clip.exists()
+    assert not (tmp_path / "work").exists()
+
+
+def test_first_av1_with_second_real_video_errors_not_skips(av1_then_h264_clip,
+                                                            tmp_path):
+    store = Store(tmp_path / "s.jsonl")
+
+    rec = process(av1_then_h264_clip, store, _config(tmp_path))
+
+    assert rec.status == ERROR
+    assert "unsupported stream topology" in rec.note
+    assert av1_then_h264_clip.exists()
+    assert not (tmp_path / "work").exists()
 
 
 def test_success_replaces_the_file_and_retires_the_original(tmp_path):
@@ -243,6 +286,7 @@ def test_dry_run_quality_failure_is_nonterminal_and_real_run_retries(
         calls["search"] += 1
         return result
 
+    _classify_as_non_av1(monkeypatch)
     monkeypatch.setattr(pipeline, "probe", lambda path: info)
     monkeypatch.setattr(pipeline, "build_reference", fake_reference)
     monkeypatch.setattr(pipeline, "find_crf", fake_search)
@@ -281,6 +325,7 @@ def test_existing_non_dry_run_record_is_returned_without_append(monkeypatch,
 def test_unexpected_probe_error_is_persisted(monkeypatch, tmp_path):
     source = _write_source(tmp_path)
     store = Store(tmp_path / "s.jsonl")
+    _classify_as_non_av1(monkeypatch)
     monkeypatch.setattr(pipeline, "probe",
                         lambda path: (_ for _ in ()).throw(ValueError("bad metadata")))
 
@@ -299,6 +344,7 @@ def test_workdir_creation_error_is_persisted(monkeypatch, tmp_path):
     store = Store(tmp_path / "s.jsonl")
     info = MediaInfo(path=source, vcodec="h264", width=320, height=240,
                      fps=25.0, duration=4.0, sar="1:1", has_audio=False)
+    _classify_as_non_av1(monkeypatch)
     monkeypatch.setattr(pipeline, "probe", lambda path: info)
 
     rec = process(source, store, _config(tmp_path, workdir=blocked))
@@ -314,6 +360,7 @@ def test_preset_error_cleans_created_per_file_workdir(monkeypatch, tmp_path):
     store = Store(tmp_path / "s.jsonl")
     info = MediaInfo(path=source, vcodec="h264", width=320, height=240,
                      fps=25.0, duration=4.0, sar="1:1", has_audio=False)
+    _classify_as_non_av1(monkeypatch)
     monkeypatch.setattr(pipeline, "probe", lambda path: info)
     monkeypatch.setattr(
         pipeline, "preset_for",
@@ -333,6 +380,7 @@ def test_injected_pipeline_error_removes_all_per_file_work(monkeypatch, tmp_path
     store = Store(tmp_path / "s.jsonl")
     info = MediaInfo(path=source, vcodec="h264", width=320, height=240,
                      fps=25.0, duration=4.0, sar="1:1", has_audio=False)
+    _classify_as_non_av1(monkeypatch)
     monkeypatch.setattr(pipeline, "probe", lambda path: info)
 
     def fail_after_writing(info, dest, count, seglen):

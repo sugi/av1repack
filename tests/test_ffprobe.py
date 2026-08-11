@@ -5,7 +5,8 @@ from fractions import Fraction
 import pytest
 
 import av1repack.ffprobe as ffprobe
-from av1repack.ffprobe import FfprobeError, MediaInfo, probe, video_bytes
+from av1repack.ffprobe import (FfprobeError, MediaInfo, is_unambiguous_av1,
+                               probe, video_bytes)
 from tests.conftest import make_clip
 
 
@@ -68,6 +69,27 @@ def test_probe_detects_audio(clip_with_audio):
 
 def test_probe_detects_av1(av1_clip):
     assert probe(av1_clip).vcodec == "av1"
+
+
+def test_unambiguous_av1_recognizes_real_vfr_av1_without_full_validation(
+        av1_vfr_clip):
+    assert is_unambiguous_av1(av1_vfr_clip) is True
+
+
+def test_unambiguous_av1_returns_false_for_multiple_real_video_streams(
+        av1_then_h264_clip):
+    assert is_unambiguous_av1(av1_then_h264_clip) is False
+
+
+def test_unambiguous_av1_translates_malformed_stream_metadata(monkeypatch,
+                                                               tmp_path):
+    path = tmp_path / "malformed-stream.mkv"
+    path.touch()
+    monkeypatch.setattr(ffprobe, "_ffprobe",
+                        lambda args: json.dumps({"streams": [None]}))
+
+    with pytest.raises(FfprobeError, match="stream metadata"):
+        is_unambiguous_av1(path)
 
 
 def test_probe_reads_display_rotation_from_named_side_data(rotated_clip):
