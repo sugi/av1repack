@@ -1,5 +1,7 @@
 import json
+import threading
 
+import av1repack.state as state
 from av1repack.state import DONE, ERROR, SIZE_FAIL, Record, Store
 
 
@@ -63,6 +65,66 @@ def test_summary_counts_by_status(tmp_path):
     store.put(_rec("/b.mp4", status=DONE))
     store.put(_rec("/c.mp4", status=SIZE_FAIL))
     assert store.summary() == {DONE: 2, SIZE_FAIL: 1}
+
+
+def test_put_holds_the_store_lock_while_appending(monkeypatch, tmp_path):
+    store = Store(tmp_path / "s.jsonl")
+    held = []
+    real_open = open
+
+    def watching_open(path, mode):
+        held.append(store._lock.locked())
+        return real_open(path, mode)
+
+    monkeypatch.setattr(state, "open", watching_open, raising=False)
+
+    store.put(_rec("/a.mp4"))
+
+    assert held == [True]
+    assert store.get("/a.mp4").status == DONE
+
+
+def test_concurrent_puts_keep_every_record_loadable(tmp_path):
+    path = tmp_path / "s.jsonl"
+    store = Store(path)
+
+    def worker(base):
+        for n in range(25):
+            store.put(_rec(f"/{base}-{n}.mp4"))
+
+    threads = [threading.Thread(target=worker, args=(index,))
+               for index in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    lines = [line for line in path.read_text().splitlines() if line.strip()]
+    assert len(lines) == 200
+    assert all(json.loads(line)["path"].startswith("/") for line in lines)
+    assert sum(Store(path).summary().values()) == 200
+
+
+def test_summary_survives_writes_from_another_thread(tmp_path):
+    store = Store(tmp_path / "s.jsonl")
+    stop = threading.Event()
+
+    def writer():
+        n = 0
+        while not stop.is_set() and n < 2000:
+            store.put(_rec(f"/w-{n}.mp4"))
+            n += 1
+
+    thread = threading.Thread(target=writer)
+    thread.start()
+    try:
+        for _ in range(200):
+            store.summary()
+            store.done_paths()
+            store.legacy_done_m4v_aliases()
+    finally:
+        stop.set()
+        thread.join()
 
 
 def test_corrupt_line_is_ignored(tmp_path):
