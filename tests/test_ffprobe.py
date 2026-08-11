@@ -92,6 +92,37 @@ def test_unambiguous_av1_translates_malformed_stream_metadata(monkeypatch,
         is_unambiguous_av1(path)
 
 
+@pytest.mark.parametrize("stream", [
+    {"codec_type": "video", "codec_name": "av1"},
+    {"codec_type": "video", "codec_name": "av1", "disposition": {}},
+])
+def test_unambiguous_av1_rejects_incomplete_disposition(monkeypatch, tmp_path,
+                                                         stream):
+    path = tmp_path / "incomplete-disposition.mkv"
+    path.touch()
+    monkeypatch.setattr(ffprobe, "_ffprobe",
+                        lambda args: json.dumps({"streams": [stream]}))
+
+    with pytest.raises(FfprobeError, match="disposition metadata"):
+        is_unambiguous_av1(path)
+
+
+def test_unambiguous_av1_rejects_untyped_additional_stream(monkeypatch,
+                                                            tmp_path):
+    path = tmp_path / "untyped-stream.mkv"
+    path.touch()
+    monkeypatch.setattr(ffprobe, "_ffprobe", lambda args: json.dumps({
+        "streams": [
+            {"codec_type": "video", "codec_name": "av1",
+             "disposition": {"attached_pic": 0}},
+            {"codec_name": "unknown", "disposition": {"attached_pic": 0}},
+        ],
+    }))
+
+    with pytest.raises(FfprobeError, match="codec_type"):
+        is_unambiguous_av1(path)
+
+
 def test_probe_reads_display_rotation_from_named_side_data(rotated_clip):
     info = probe(rotated_clip)
 

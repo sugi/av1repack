@@ -62,18 +62,26 @@ def is_unambiguous_av1(path: Path) -> bool:
     if not isinstance(streams, list) or any(not isinstance(stream, dict)
                                             for stream in streams):
         raise FfprobeError(f"invalid stream metadata for {path}")
-    if any(not isinstance(stream.get("disposition", {}), dict)
+    if any(not isinstance(stream.get("codec_type"), str)
+           or not stream["codec_type"] or stream["codec_type"] == "N/A"
+           for stream in streams):
+        raise FfprobeError(f"invalid codec_type for {path}")
+    if any(not isinstance(stream.get("codec_name"), str)
+           or not stream["codec_name"] or stream["codec_name"] == "N/A"
+           for stream in streams):
+        raise FfprobeError(f"invalid codec_name for {path}")
+    if any(not isinstance(stream.get("disposition"), dict)
+           or "attached_pic" not in stream["disposition"]
+           or isinstance(stream["disposition"]["attached_pic"], bool)
+           or stream["disposition"]["attached_pic"] not in {0, 1}
            for stream in streams):
         raise FfprobeError(f"invalid stream disposition metadata for {path}")
     real_videos = [stream for stream in streams
                    if stream.get("codec_type") == "video"
-                   and not stream.get("disposition", {}).get("attached_pic", 0)]
+                   and not stream["disposition"]["attached_pic"]]
     if len(real_videos) != 1:
         return False
-    codec = real_videos[0].get("codec_name")
-    if not isinstance(codec, str) or not codec or codec == "N/A":
-        raise FfprobeError(f"invalid codec_name for {path}: {codec!r}")
-    return codec == "av1"
+    return real_videos[0]["codec_name"] == "av1"
 
 
 def _rate(value, field: str, path: Path) -> Fraction:

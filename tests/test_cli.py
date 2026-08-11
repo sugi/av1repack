@@ -77,20 +77,25 @@ def test_parser_rejects_negative_batch():
     assert error.value.code == 2
 
 
-def test_main_exits_zero_for_a_vfr_av1_only_candidate(av1_vfr_clip, tmp_path):
-    state = tmp_path / "s.jsonl"
+def test_main_exits_zero_for_a_vfr_av1_only_candidate(av1_vfr_clip,
+                                                       monkeypatch, tmp_path):
+    root = tmp_path / "media"
+    root.mkdir()
+    source = root / av1_vfr_clip.name
+    av1_vfr_clip.rename(source)
+    cwd = tmp_path / "invocation"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
 
-    code = main(["--root", str(tmp_path), "--state", str(state),
-                 "--retire", str(tmp_path / "retired"),
-                 "--workdir", str(tmp_path / "work")])
+    code = main(["--root", str(root)])
 
     assert code == 0
-    record = Store(state).get(str(av1_vfr_clip))
+    record = Store(cwd / "state.jsonl").get(str(source))
     assert record is not None
     assert record.status == SKIPPED
     assert record.note == "already av1"
-    assert not (tmp_path / "work").exists()
-    assert not (tmp_path / "retired").exists()
+    assert not (cwd / "work").exists()
+    assert not (cwd / "retired").exists()
 
 
 def test_main_dry_run_uses_binding_policy_without_touching_files(monkeypatch,
