@@ -1,0 +1,129 @@
+"""One file, end to end: probe, search, encode, judge, swap."""
+from __future__ import annotations
+
+import shutil
+from dataclasses import dataclass
+from pathlib import Path
+
+from .encoder import encode_full, preset_for
+from .ffprobe import FfprobeError, probe
+from .reference import build_reference
+from .search import find_crf
+from .state import (DONE, ERROR, QUALITY_FAIL, SIZE_FAIL, SKIPPED, Record,
+                    Store)
+
+
+@dataclass(frozen=True)
+class Config:
+    floor_mean: float
+    floor_p5: float
+    max_percent: float
+    segments: int
+    seglen: float
+    workdir: Path
+    retire_dir: Path
+    threads: int = 6
+    dry_run: bool = False
+    preset_override: int | None = None
+
+
+def _retire(source: Path, retire_dir: Path) -> Path:
+    retire_dir.mkdir(parents=True, exist_ok=True)
+    target = retire_dir / source.name
+    n = 1
+    while target.exists():
+        target = retire_dir / f"{source.stem}.{n}{source.suffix}"
+        n += 1
+    shutil.move(str(source), str(target))
+    return target
+
+
+def process(path: Path, store: Store, config: Config) -> Record:
+    path = Path(path)
+    key = str(path)
+
+    if key in store:
+        record = Record(path=key, status=SKIPPED, note="already recorded")
+        store.put(record)
+        return record
+
+    try:
+        info = probe(path)
+    except FfprobeError as exc:
+        record = Record(path=key, status=ERROR, note=str(exc))
+        store.put(record)
+        return record
+
+    if info.vcodec == "av1":
+        record = Record(path=key, status=SKIPPED, note="already av1")
+        store.put(record)
+        return record
+
+    work = Path(config.workdir) / f"{abs(hash(key)):x}"
+    work.mkdir(parents=True, exist_ok=True)
+    preset = config.preset_override or preset_for(info.width, info.height)
+
+    try:
+        ref = build_reference(info, work / "ref.yuv",
+                              count=config.segments, seglen=config.seglen)
+        result = find_crf(ref, config.floor_mean, config.floor_p5, preset,
+                          workdir=work, threads=config.threads)
+
+        if result.crf is None:
+            record = Record(path=key, status=QUALITY_FAIL,
+                            orig_bytes=ref.source_bytes,
+                            note="no crf met the quality floor")
+            store.put(record)
+            return record
+
+        predicted = result.size / ref.source_bytes * 100.0
+        if predicted > config.max_percent:
+            record = Record(path=key, status=SIZE_FAIL, crf=result.crf,
+                            orig_bytes=ref.source_bytes, new_bytes=result.size,
+                            vmaf_mean=result.score.mean, vmaf_p5=result.score.p5,
+                            note=f"sample predicts {predicted:.1f}% of source")
+            store.put(record)
+            return record
+
+        if config.dry_run:
+            record = Record(path=key, status=SKIPPED, crf=result.crf,
+                            orig_bytes=ref.source_bytes, new_bytes=result.size,
+                            vmaf_mean=result.score.mean, vmaf_p5=result.score.p5,
+                            note=f"dry run, predicted {predicted:.1f}%")
+            store.put(record)
+            return record
+
+        ref.path.unlink(missing_ok=True)      # freed before the full encode
+        encoded = encode_full(info, result.crf, work / "full.mkv", preset)
+        # The sample gate compared video bytes; this one compares whole files,
+        # because what is being decided here is actual disk reclaimed.
+        orig_size = path.stat().st_size
+        new_size = encoded.stat().st_size
+
+        if new_size > orig_size * config.max_percent / 100.0:
+            record = Record(path=key, status=SIZE_FAIL, crf=result.crf,
+                            orig_bytes=orig_size, new_bytes=new_size,
+                            vmaf_mean=result.score.mean, vmaf_p5=result.score.p5,
+                            note=f"final is {new_size / orig_size * 100:.1f}% of source")
+            store.put(record)
+            return record
+
+        retired = _retire(path, Path(config.retire_dir))
+        destination = path.with_suffix(".m4v")
+        shutil.move(str(encoded), str(destination))
+
+        record = Record(path=key, status=DONE, crf=result.crf,
+                        orig_bytes=orig_size, new_bytes=new_size,
+                        vmaf_mean=result.score.mean, vmaf_p5=result.score.p5,
+                        note=f"retired to {retired}")
+        store.put(record)
+        return record
+
+    except Exception as exc:
+        # One bad file must not stop a batch; the reason is recorded so a later
+        # run can be told to retry it.
+        record = Record(path=key, status=ERROR, note=f"{type(exc).__name__}: {exc}")
+        store.put(record)
+        return record
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
