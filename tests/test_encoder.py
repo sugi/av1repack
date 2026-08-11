@@ -1,0 +1,56 @@
+import pytest
+
+from av1repack.encoder import EncodeError, encode_full, encode_sample, preset_for
+from av1repack.ffprobe import probe
+from av1repack.reference import build_reference
+from tests.conftest import make_clip
+
+
+def test_preset_is_6_for_4k_and_4_below():
+    assert preset_for(3840, 2160) == 6
+    assert preset_for(2160, 3840) == 6      # portrait 4K counts too
+    assert preset_for(1920, 1080) == 4
+    assert preset_for(1080, 1920) == 4
+    assert preset_for(640, 360) == 4
+
+
+def test_encode_sample_writes_av1(tmp_path):
+    src = make_clip(tmp_path / "src.mp4", duration=4.0)
+    ref = build_reference(probe(src), tmp_path / "ref.yuv", count=2, seglen=1.0)
+    out = encode_sample(ref, crf=40, dest=tmp_path / "s.mkv", preset=10)
+    assert out.stat().st_size > 0
+    assert probe(out).vcodec == "av1"
+
+
+def test_encode_sample_is_smaller_at_higher_crf(tmp_path):
+    src = make_clip(tmp_path / "src.mp4", duration=4.0)
+    ref = build_reference(probe(src), tmp_path / "ref.yuv", count=2, seglen=1.0)
+    low = encode_sample(ref, 25, tmp_path / "a.mkv", preset=10).stat().st_size
+    high = encode_sample(ref, 55, tmp_path / "b.mkv", preset=10).stat().st_size
+    assert high < low
+
+
+def test_encode_full_preserves_geometry_and_converts_audio(tmp_path):
+    src = make_clip(tmp_path / "src.mp4", size="320x240", duration=2.0, audio=True)
+    info = probe(src)
+    out = encode_full(info, crf=45, dest=tmp_path / "f.mkv", preset=10)
+    got = probe(out)
+    assert got.vcodec == "av1"
+    assert (got.width, got.height) == (info.width, info.height)
+    assert got.fps == pytest.approx(info.fps, abs=0.01)
+    assert got.has_audio is True
+
+
+def test_encode_full_without_audio_stays_silent(tmp_path):
+    src = make_clip(tmp_path / "src.mp4", duration=2.0, audio=False)
+    out = encode_full(probe(src), crf=45, dest=tmp_path / "f.mkv", preset=10)
+    assert probe(out).has_audio is False
+
+
+def test_encode_raises_on_bad_input(tmp_path):
+    import dataclasses
+
+    src = make_clip(tmp_path / "src.mp4", duration=2.0)
+    broken = dataclasses.replace(probe(src), path=tmp_path / "gone.mp4")
+    with pytest.raises(EncodeError):
+        encode_full(broken, crf=45, dest=tmp_path / "f.mkv", preset=10)

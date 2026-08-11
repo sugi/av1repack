@@ -1,0 +1,62 @@
+"""ffmpeg encode invocations.
+
+Settings are fixed by measurement, not taste: 10-bit is 5.7-9.6% smaller than
+8-bit on the same sources, tune=0 is 1.2-15.4% larger, and sharpness /
+luminance-qp-bias were neutral-to-worse. Nothing here scales or retimes -- the
+old HandBrake preset capped height at 2160 and left 182 files with roughly half
+their vertical resolution gone.
+"""
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+from .ffprobe import MediaInfo
+
+FOURK_PIXELS = 3840 * 2000
+
+
+class EncodeError(RuntimeError):
+    pass
+
+
+def preset_for(width: int, height: int) -> int:
+    """4K gets preset 6: dropping to 4 buys only 5.0% there but costs 1.44x the
+    time, while below 4K the same step buys 8.4-9.6%."""
+    return 6 if width * height >= FOURK_PIXELS else 4
+
+
+def _run(args: list[str], what: str) -> None:
+    proc = subprocess.run(args, capture_output=True)
+    if proc.returncode != 0:
+        raise EncodeError(f"{what}: {proc.stderr.decode(errors='replace').strip()}")
+
+
+def encode_sample(ref, crf: int, dest: Path, preset: int) -> Path:
+    dest = Path(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    _run(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+          "-f", "rawvideo", "-pixel_format", "yuv420p",
+          "-video_size", f"{ref.width}x{ref.height}", "-framerate", str(ref.fps),
+          "-i", str(ref.path), "-an",
+          "-vf", "format=yuv420p10le",
+          "-c:v", "libsvtav1", "-preset", str(preset), "-crf", str(crf),
+          "-g", "300", str(dest)], f"sample encode crf={crf}")
+    return dest
+
+
+def encode_full(info: MediaInfo, crf: int, dest: Path, preset: int,
+                audio_bitrate: str = "128k") -> Path:
+    dest = Path(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    args = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+            "-i", str(info.path), "-map", "0:v:0",
+            "-vf", "format=yuv420p10le",
+            "-c:v", "libsvtav1", "-preset", str(preset), "-crf", str(crf), "-g", "300"]
+    if info.has_audio:
+        args += ["-map", "0:a:0", "-c:a", "libopus", "-b:a", audio_bitrate]
+    else:
+        args += ["-an"]
+    args += ["-sn", "-dn", str(dest)]
+    _run(args, f"full encode crf={crf}")
+    return dest
