@@ -1,6 +1,8 @@
 import pytest
 
+from av1repack import search
 from av1repack.ffprobe import probe
+from av1repack.quality import Score
 from av1repack.reference import build_reference
 from av1repack.search import SearchResult, find_crf
 from tests.conftest import make_clip
@@ -47,3 +49,54 @@ def test_workdir_is_left_clean(ref, tmp_path):
     work = tmp_path / "w"
     find_crf(ref, 60.0, 50.0, 10, work)
     assert not list(work.glob("*.mkv"))
+
+
+def _stub_external_operations(monkeypatch, scores):
+    def encode(ref, crf, dest, preset):
+        dest.write_bytes(f"probe {crf}".encode())
+        return dest
+
+    def measure_raw(dest, ref, threads):
+        return scores[int(dest.stem.removeprefix("probe_"))]
+
+    monkeypatch.setattr(search, "encode_sample", encode)
+    monkeypatch.setattr(search, "measure_raw", measure_raw)
+    monkeypatch.setattr(search, "measure_ceiling",
+                        lambda ref, threads: Score(100.0, 100.0, 1))
+
+
+def test_returns_largest_passing_crf_including_upper_bound(monkeypatch, tmp_path):
+    _stub_external_operations(
+        monkeypatch, {crf: Score(95.0, 95.0, 1) for crf in range(10, 15)})
+
+    result = find_crf(object(), 90.0, 90.0, 10, tmp_path / "w", lo=10, hi=14)
+
+    assert result.crf == 14
+
+
+def test_returns_lower_bound_when_it_is_the_only_passing_crf(monkeypatch, tmp_path):
+    scores = {10: Score(95.0, 95.0, 1)}
+    scores.update({crf: Score(85.0, 85.0, 1) for crf in range(11, 15)})
+    _stub_external_operations(monkeypatch, scores)
+
+    result = find_crf(object(), 90.0, 90.0, 10, tmp_path / "w", lo=10, hi=14)
+
+    assert result.crf == 10
+
+
+def test_rejects_a_candidate_when_only_its_mean_misses_the_floor(monkeypatch, tmp_path):
+    _stub_external_operations(
+        monkeypatch, {10: Score(89.0, 100.0, 1), 11: Score(89.0, 100.0, 1)})
+
+    result = find_crf(object(), 90.0, 90.0, 10, tmp_path / "w", lo=10, hi=11)
+
+    assert result.crf is None
+
+
+def test_rejects_a_candidate_when_only_its_p5_misses_the_floor(monkeypatch, tmp_path):
+    _stub_external_operations(
+        monkeypatch, {10: Score(100.0, 89.0, 1), 11: Score(100.0, 89.0, 1)})
+
+    result = find_crf(object(), 90.0, 90.0, 10, tmp_path / "w", lo=10, hi=11)
+
+    assert result.crf is None
