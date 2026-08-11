@@ -248,6 +248,16 @@ def test_video_bytes_falls_back_to_dts_when_pts_is_unavailable(monkeypatch,
     assert video_bytes(path, [(1.0, 1.0)]) == 17
 
 
+def test_video_bytes_translates_malformed_start_stream(monkeypatch, tmp_path):
+    path = tmp_path / "malformed-start-stream.mkv"
+    path.touch()
+    monkeypatch.setattr(ffprobe, "_ffprobe",
+                        lambda args: json.dumps({"streams": [None]}))
+
+    with pytest.raises(FfprobeError, match="no video stream"):
+        video_bytes(path, [(0.0, 1.0)])
+
+
 def test_probe_rejects_actual_vfr_rate_metadata(vfr_clip):
     with pytest.raises(FfprobeError, match="variable frame rate"):
         probe(vfr_clip)

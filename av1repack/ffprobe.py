@@ -270,7 +270,8 @@ def _stream_start_time(path: Path) -> float:
     data = _json(["-select_streams", "v:0", "-show_entries",
                   "stream=start_time", "-of", "json", str(path)], path)
     streams = data.get("streams")
-    if not isinstance(streams, list) or len(streams) != 1:
+    if (not isinstance(streams, list) or len(streams) != 1
+            or not isinstance(streams[0], dict)):
         raise FfprobeError(f"no video stream: {path}")
     value = streams[0].get("start_time")
     if value in (None, "", "N/A"):
