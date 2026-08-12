@@ -554,42 +554,67 @@ def test_cleanup_failure_after_writeback_is_visible_without_changing_done(
     assert pipeline._work_identifier(str(source)) in caplog.text
 
 
-def test_writeback_retires_before_placing_encoded_file(monkeypatch, tmp_path):
+def test_writeback_stages_beside_the_destination_then_retires_then_replaces(
+        monkeypatch, tmp_path):
     source = _write_source(tmp_path)
     store = Store(tmp_path / "s.jsonl")
     _stub_success(monkeypatch, source)
-    real_move = pipeline.shutil.move
+    real_move, real_replace = pipeline.shutil.move, pipeline.os.replace
     events = []
 
     def recording_move(src, dst):
-        events.append("retire" if Path(src) == source else "place")
+        events.append(("retire" if Path(src) == source else "stage", Path(dst)))
         return real_move(src, dst)
 
+    def recording_replace(src, dst):
+        events.append(("replace", Path(dst)))
+        return real_replace(src, dst)
+
     monkeypatch.setattr(pipeline.shutil, "move", recording_move)
+    monkeypatch.setattr(pipeline.os, "replace", recording_replace)
 
     rec = process(source, store, _config(tmp_path))
 
     assert rec.status == DONE
-    assert events == ["retire", "place"]
+    assert [name for name, _ in events] == ["stage", "retire", "replace"]
+    assert events[0][1] == source.with_name("v.mp4.tmp")
+    assert not source.with_name("v.mp4.tmp").exists()
 
 
-def test_writeback_placement_failure_leaves_original_retired(monkeypatch,
-                                                              tmp_path):
+def test_a_failed_retire_leaves_the_original_and_no_staged_file(monkeypatch,
+                                                                 tmp_path):
     source = _write_source(tmp_path)
     original = source.read_bytes()
     store = Store(tmp_path / "s.jsonl")
     _stub_success(monkeypatch, source)
     real_move = pipeline.shutil.move
-    moves = 0
 
-    def fail_placement(src, dst):
-        nonlocal moves
-        moves += 1
-        if moves == 2:
-            raise OSError("placement denied")
+    def fail_retire(src, dst):
+        if Path(src) == source:
+            raise OSError("retire denied")
         return real_move(src, dst)
 
-    monkeypatch.setattr(pipeline.shutil, "move", fail_placement)
+    monkeypatch.setattr(pipeline.shutil, "move", fail_retire)
+
+    rec = process(source, store, _config(tmp_path))
+
+    assert rec.status == ERROR
+    assert "retire denied" in rec.note
+    assert source.read_bytes() == original
+    assert not source.with_name("v.mp4.tmp").exists()
+
+
+def test_a_failed_replace_after_retiring_keeps_the_encoded_file(monkeypatch,
+                                                                 caplog,
+                                                                 tmp_path):
+    source = _write_source(tmp_path)
+    original = source.read_bytes()
+    store = Store(tmp_path / "s.jsonl")
+    _stub_success(monkeypatch, source)
+    monkeypatch.setattr(
+        pipeline.os, "replace",
+        lambda src, dst: (_ for _ in ()).throw(OSError("placement denied")))
+    caplog.set_level(logging.WARNING, logger="av1repack.pipeline")
 
     rec = process(source, store, _config(tmp_path))
 
@@ -597,8 +622,65 @@ def test_writeback_placement_failure_leaves_original_retired(monkeypatch,
     assert "placement denied" in rec.note
     assert not source.exists()
     assert (tmp_path / "retired" / "v.mp4").read_bytes() == original
-    assert (tmp_path / "work").exists()
+    assert source.with_name("v.mp4.tmp").read_bytes() == b"e" * 50
+    assert "v.mp4.tmp" in caplog.text
     assert not any((tmp_path / "work").iterdir())
+
+
+def test_without_a_retire_directory_the_original_is_overwritten_in_place(
+        monkeypatch, tmp_path):
+    source = _write_source(tmp_path)
+    store = Store(tmp_path / "s.jsonl")
+    _stub_success(monkeypatch, source)
+
+    rec = process(source, store, _config(tmp_path, retire_dir=None))
+
+    assert rec.status == DONE
+    assert rec.note == "overwritten in place"
+    assert rec.output_path == str(source)
+    assert source.read_bytes() == b"e" * 50
+    assert not (tmp_path / "retired").exists()
+    assert not source.with_name("v.mp4.tmp").exists()
+
+
+def test_a_failed_replace_without_a_retire_directory_keeps_the_original(
+        monkeypatch, tmp_path):
+    source = _write_source(tmp_path)
+    original = source.read_bytes()
+    store = Store(tmp_path / "s.jsonl")
+    _stub_success(monkeypatch, source)
+    monkeypatch.setattr(
+        pipeline.os, "replace",
+        lambda src, dst: (_ for _ in ()).throw(OSError("placement denied")))
+
+    rec = process(source, store, _config(tmp_path, retire_dir=None))
+
+    assert rec.status == ERROR
+    assert source.read_bytes() == original
+    assert not source.with_name("v.mp4.tmp").exists()
+
+
+def test_a_failed_stage_changes_nothing(monkeypatch, tmp_path):
+    source = _write_source(tmp_path)
+    original = source.read_bytes()
+    store = Store(tmp_path / "s.jsonl")
+    _stub_success(monkeypatch, source)
+    real_move = pipeline.shutil.move
+
+    def fail_stage(src, dst):
+        if Path(dst) == source.with_name("v.mp4.tmp"):
+            Path(dst).write_bytes(b"half")      # a partial cross-filesystem copy
+            raise OSError("no space left on device")
+        return real_move(src, dst)
+
+    monkeypatch.setattr(pipeline.shutil, "move", fail_stage)
+
+    rec = process(source, store, _config(tmp_path, retire_dir=None))
+
+    assert rec.status == ERROR
+    assert "no space left" in rec.note
+    assert source.read_bytes() == original
+    assert not source.with_name("v.mp4.tmp").exists()
 
 
 def test_an_interrupted_ffmpeg_leaves_no_terminal_record(monkeypatch, tmp_path):

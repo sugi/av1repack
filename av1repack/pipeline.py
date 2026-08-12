@@ -40,7 +40,7 @@ class Config:
     segments: int
     seglen: float
     workdir: Path
-    retire_dir: Path
+    retire_dir: Path | None      # None overwrites the original in place
     threads: int = 6
     dry_run: bool = False
     preset_override: int | None = None
@@ -59,6 +59,23 @@ def _retire(source: Path, retire_dir: Path) -> Path:
             n += 1
         shutil.move(str(source), str(target))
     return target
+
+
+def _stage(encoded: Path, destination: Path) -> Path:
+    """Bring the encoded file next to its destination, under a temporary name.
+
+    The work directory usually sits on another filesystem, so this is where the
+    bytes actually cross. Landing them under a temporary name keeps a partial
+    copy off the real pathname and leaves the last step a rename inside one
+    directory, which is atomic.
+    """
+    staged = destination.with_name(destination.name + ".tmp")
+    try:
+        shutil.move(str(encoded), str(staged))
+    except BaseException:
+        staged.unlink(missing_ok=True)
+        raise
+    return staged
 
 
 def _work_identifier(key: str) -> str:
@@ -168,13 +185,27 @@ def _process_file(path: Path, key: str, config: Config) -> Record:
                           vmaf_mean=result.score.mean, vmaf_p5=result.score.p5,
                           note=f"final is {new_size / orig_size * 100:.1f}% of source")
 
-        retired = _retire(path, Path(config.retire_dir))
-        shutil.move(str(encoded), str(destination))
+        staged = _stage(encoded, destination)
+        retired = None
+        try:
+            if config.retire_dir is not None:
+                retired = _retire(path, Path(config.retire_dir))
+            os.replace(staged, destination)
+        except BaseException:
+            if retired is None:
+                staged.unlink(missing_ok=True)
+            else:
+                # The source is no longer at its pathname; the encode is the
+                # only copy of the work done, so it stays for a manual finish.
+                log.warning("left the encoded file at %s; the original is at %s",
+                            staged, retired)
+            raise
 
         return Record(path=key, status=DONE, crf=result.crf,
                       orig_bytes=orig_size, new_bytes=new_size,
                       vmaf_mean=result.score.mean, vmaf_p5=result.score.p5,
-                      note=f"retired to {retired}", output_path=key)
+                      note=(f"retired to {retired}" if retired is not None
+                            else "overwritten in place"), output_path=key)
     finally:
         try:
             shutil.rmtree(work)

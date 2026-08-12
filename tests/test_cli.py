@@ -651,6 +651,51 @@ def test_main_does_not_exclude_external_or_ancestor_paths(monkeypatch, tmp_path)
     assert Store(state).get(str(source)).note == "handled"
 
 
+def test_retire_defaults_to_overwriting_in_place():
+    args = build_parser().parse_args(["--root", "/x"])
+
+    assert args.retire is None
+    assert "cannot be recovered" in build_parser().format_help()
+
+
+def test_main_warns_and_passes_no_retire_directory(monkeypatch, caplog,
+                                                    tmp_path):
+    media = _one_candidate(tmp_path)
+    caplog.set_level(logging.WARNING, logger="av1repack")
+    seen = []
+
+    def fake_process(path, store, config):
+        seen.append(config.retire_dir)
+        record = Record(path=str(path), status=DONE, note="handled")
+        store.put(record)
+        return record
+
+    _stub_pipeline(monkeypatch, fake_process)
+
+    assert main(["--root", str(media), "--state", str(tmp_path / "s.jsonl"),
+                 "--workdir", str(tmp_path / "w")]) == 0
+    assert seen == [None]
+    assert "cannot be recovered" in caplog.text
+
+
+def test_main_does_not_warn_when_a_retire_directory_is_given(monkeypatch,
+                                                              caplog, tmp_path):
+    media = _one_candidate(tmp_path)
+    caplog.set_level(logging.WARNING, logger="av1repack")
+
+    def fake_process(path, store, config):
+        record = Record(path=str(path), status=DONE, note="handled")
+        store.put(record)
+        return record
+
+    _stub_pipeline(monkeypatch, fake_process)
+
+    assert main(["--root", str(media), "--state", str(tmp_path / "s.jsonl"),
+                 "--retire", str(tmp_path / "ret"),
+                 "--workdir", str(tmp_path / "w")]) == 0
+    assert "cannot be recovered" not in caplog.text
+
+
 def test_main_rejects_retire_or_workdir_equal_to_root(tmp_path):
     root = tmp_path / "media"
     root.mkdir()

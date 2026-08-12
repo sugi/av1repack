@@ -69,8 +69,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--root", required=True, type=Path, help="directory to walk")
     parser.add_argument("--state", type=Path, default=Path("state.jsonl"),
                         help="append-only state file")
-    parser.add_argument("--retire", type=Path, default=Path("retired"),
-                        help="where replaced originals are moved")
+    parser.add_argument("--retire", type=Path, default=None,
+                        help="where replaced originals are moved; without it "
+                             "the original is overwritten and cannot be "
+                             "recovered")
     parser.add_argument("--workdir", type=Path, default=Path("work"),
                         help="scratch space; keep it off the media volume")
     parser.add_argument("--segments", type=_positive_int, default=4,
@@ -92,11 +94,13 @@ def _is_terminal(path: Path, store: Store) -> bool:
     return record is not None and not is_dry_run_record(record)
 
 
-def _descendant_exclusions(root: Path, retire: Path, workdir: Path) -> set[Path]:
+def _descendant_exclusions(root: Path, retire: Path | None,
+                           workdir: Path) -> set[Path]:
     root = root.resolve()
-    if root == retire or root == workdir:
+    owned = [path for path in (retire, workdir) if path is not None]
+    if any(root == path for path in owned):
         raise ValueError("--retire and --workdir must not equal --root")
-    return {path for path in (retire, workdir) if path.is_relative_to(root)}
+    return {path for path in owned if path.is_relative_to(root)}
 
 
 @contextmanager
@@ -175,12 +179,17 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     try:
-        excluded = _descendant_exclusions(args.root.resolve(),
-                                          args.retire.resolve(),
-                                          args.workdir.resolve())
+        excluded = _descendant_exclusions(
+            args.root.resolve(),
+            args.retire.resolve() if args.retire is not None else None,
+            args.workdir.resolve())
     except ValueError as exc:
         log.error("%s", exc)
         return 2
+
+    if args.retire is None:
+        log.warning("no --retire: each replaced original is overwritten and "
+                    "cannot be recovered")
 
     store = Store(args.state)
     config = Config(floor_mean=94.0, floor_p5=90.0,
