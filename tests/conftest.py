@@ -69,6 +69,22 @@ def av1_vfr_clip(tmp_path):
 
 
 @pytest.fixture
+def truncated_clip(tmp_path):
+    """Readable, and its container still claims the full duration, but the
+    stream stops early. faststart puts the index up front so it survives the
+    cut; ffmpeg encodes what it can and exits 0."""
+    dest = tmp_path / "media" / "v.mp4"
+    dest.parent.mkdir(parents=True)
+    _run(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+          "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25:duration=8",
+          "-c:v", "libx264", "-crf", "20", "-pix_fmt", "yuv420p",
+          "-movflags", "+faststart", str(dest)])
+    whole = dest.read_bytes()
+    dest.write_bytes(whole[:len(whole) * 3 // 5])
+    return dest
+
+
+@pytest.fixture
 def rotated_clip(tmp_path):
     base = make_clip(tmp_path / "coded.mp4", sar="4/3")
     dest = tmp_path / "rotated.mp4"

@@ -13,8 +13,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from .encoder import encode_full, output_format_for, preset_for
-from .ffprobe import FfprobeError, is_unambiguous_av1, probe
+from .encoder import EncodeError, encode_full, output_format_for, preset_for
+from .ffprobe import (FfprobeError, MediaInfo, is_unambiguous_av1,
+                      media_duration, probe)
 from .ffrun import Interrupted, stopping
 from .progress import Reporter
 from .reference import build_reference
@@ -23,6 +24,8 @@ from .state import (DONE, ERROR, QUALITY_FAIL, SIZE_FAIL, SKIPPED, Record,
                     Store)
 
 DRY_RUN_PREFIX = "dry run, "
+DURATION_TOLERANCE = 0.02
+DURATION_FLOOR = 1.0            # seconds, so short clips are not judged on 2%
 log = logging.getLogger(__name__)
 
 # The free-name probe and the move are one step: two threads retiring the same
@@ -59,6 +62,21 @@ def _retire(source: Path, retire_dir: Path) -> Path:
             n += 1
         shutil.move(str(source), str(target))
     return target
+
+
+def _check_duration(info: MediaInfo, encoded: Path) -> None:
+    """Compare what came out with what went in.
+
+    ffmpeg exits 0 after an input goes unreadable mid-stream: it encodes what it
+    could and reports success. Nothing downstream notices, because a short file
+    only makes the size gate easier to pass, and the sample VMAF compares the
+    encode against a reference drawn from the same readable bytes.
+    """
+    got = media_duration(encoded)
+    allowed = max(DURATION_FLOOR, info.duration * DURATION_TOLERANCE)
+    if abs(got - info.duration) > allowed:
+        raise EncodeError(
+            f"encoded {got:.2f}s from a {info.duration:.2f}s source")
 
 
 def _stage(encoded: Path, destination: Path) -> Path:
@@ -174,6 +192,7 @@ def _process_file(path: Path, key: str, config: Config) -> Record:
         ref.path.unlink(missing_ok=True)      # freed before the full encode
         encoded = encode_full(info, result.crf, work / f"full{path.suffix}",
                               preset, reporter=reporter)
+        _check_duration(info, encoded)
         # The sample gate compared video bytes; this one compares whole files,
         # because what is being decided here is actual disk reclaimed.
         orig_size = path.stat().st_size

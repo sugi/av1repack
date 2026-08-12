@@ -266,6 +266,21 @@ def probe(path: Path) -> MediaInfo:
                      rotation=rotation)
 
 
+def media_duration(path: Path) -> float:
+    """Duration alone, without probe()'s packet scan or its topology rules."""
+    path = Path(path)
+    data = _json(["-select_streams", "v:0", "-show_entries",
+                  "format=duration:stream=duration", "-of", "json", str(path)],
+                 path)
+    streams = data.get("streams")
+    if (not isinstance(streams, list) or len(streams) != 1
+            or not isinstance(streams[0], dict)):
+        raise FfprobeError(f"no video stream: {path}")
+    container = data.get("format")
+    return _duration(streams[0], container if isinstance(container, dict) else {},
+                     path)
+
+
 def _stream_start_time(path: Path) -> float:
     data = _json(["-select_streams", "v:0", "-show_entries",
                   "stream=start_time", "-of", "json", str(path)], path)

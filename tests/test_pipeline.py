@@ -75,6 +75,7 @@ def _stub_success(monkeypatch, source, *, source_bytes=40, sample_size=20,
     monkeypatch.setattr(pipeline, "build_reference", fake_build_reference)
     monkeypatch.setattr(pipeline, "find_crf", fake_find_crf)
     monkeypatch.setattr(pipeline, "encode_full", fake_encode_full)
+    monkeypatch.setattr(pipeline, "_check_duration", lambda info, encoded: None)
     return calls
 
 
@@ -488,6 +489,7 @@ def test_every_stage_receives_a_reporter_named_after_the_file(monkeypatch,
     monkeypatch.setattr(pipeline, "build_reference", fake_reference)
     monkeypatch.setattr(pipeline, "find_crf", fake_search)
     monkeypatch.setattr(pipeline, "encode_full", fake_encode)
+    monkeypatch.setattr(pipeline, "_check_duration", lambda info, encoded: None)
 
     assert process(source, store, _config(tmp_path)).status == DONE
     assert set(seen) == {"reference", "search", "encode"}
@@ -552,6 +554,54 @@ def test_cleanup_failure_after_writeback_is_visible_without_changing_done(
     assert source.exists()
     assert "cleanup denied" in caplog.text
     assert pipeline._work_identifier(str(source)) in caplog.text
+
+
+def test_a_truncated_source_is_never_written_back(truncated_clip, tmp_path):
+    store = Store(tmp_path / "s.jsonl")
+    original = truncated_clip.read_bytes()
+
+    rec = process(truncated_clip, store, _config(tmp_path, retire_dir=None))
+
+    assert rec.status == ERROR
+    assert truncated_clip.read_bytes() == original
+    assert not truncated_clip.with_name("v.mp4.tmp").exists()
+
+
+def test_a_short_encode_is_an_error_not_a_writeback(monkeypatch, tmp_path):
+    src = _make_media_clip(tmp_path, size="320x240", duration=4.0)
+    original = src.read_bytes()
+    store = Store(tmp_path / "s.jsonl")
+    monkeypatch.setattr(pipeline, "media_duration", lambda path: 1.0)
+
+    rec = process(src, store, _config(tmp_path, retire_dir=None))
+
+    assert rec.status == ERROR
+    assert rec.note == "EncodeError: encoded 1.00s from a 4.00s source"
+    assert src.read_bytes() == original
+    assert not src.with_name("v.mp4.tmp").exists()
+
+
+@pytest.mark.parametrize(("source", "encoded", "accepted"), [
+    (600.0, 600.0, True),
+    (600.0, 599.5, True),          # a frame of container rounding
+    (600.0, 588.0, True),          # 2% is still within tolerance
+    (600.0, 585.0, False),
+    (600.0, 300.0, False),
+    (4.0, 3.2, True),              # short clips get a one-second floor
+    (4.0, 2.5, False),
+])
+def test_the_encoded_duration_must_match_the_source(monkeypatch, tmp_path,
+                                                     source, encoded, accepted):
+    info = MediaInfo(path=tmp_path / "v.mp4", vcodec="h264", width=320,
+                     height=240, fps=25.0, duration=source, sar="1:1",
+                     has_audio=False)
+    monkeypatch.setattr(pipeline, "media_duration", lambda path: encoded)
+
+    if accepted:
+        pipeline._check_duration(info, tmp_path / "out.mp4")
+        return
+    with pytest.raises(EncodeError, match="source"):
+        pipeline._check_duration(info, tmp_path / "out.mp4")
 
 
 def test_writeback_stages_beside_the_destination_then_retires_then_replaces(
@@ -803,6 +853,7 @@ def test_same_named_sources_retire_side_by_side(monkeypatch, tmp_path):
     monkeypatch.setattr(pipeline, "build_reference", fake_reference)
     monkeypatch.setattr(pipeline, "find_crf", fake_search)
     monkeypatch.setattr(pipeline, "encode_full", fake_encode)
+    monkeypatch.setattr(pipeline, "_check_duration", lambda info, encoded: None)
     monkeypatch.setattr(pipeline.shutil, "move", gated_move)
 
     config = _config(tmp_path)
