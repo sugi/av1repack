@@ -78,6 +78,46 @@ def _stub_success(monkeypatch, source, *, source_bytes=40, sample_size=20,
     return calls
 
 
+def test_preflight_settles_an_already_av1_file(av1_clip, tmp_path):
+    store = Store(tmp_path / "s.jsonl")
+
+    record = pipeline.preflight(av1_clip, store)
+
+    assert record.status == SKIPPED
+    assert record.note == "already av1"
+    assert store.get(str(av1_clip)) == record
+    assert av1_clip.exists()
+
+
+def test_preflight_rejects_an_unsupported_extension_without_probing(tmp_path):
+    source = _write_source(tmp_path, name="v.avi")
+    store = Store(tmp_path / "s.jsonl")
+
+    record = pipeline.preflight(source, store)
+
+    assert record.status == ERROR
+    assert "unsupported AV1 output extension" in record.note
+    assert store.get(str(source)) == record
+
+
+def test_preflight_leaves_a_file_that_needs_work_unrecorded(tmp_path):
+    src = _make_media_clip(tmp_path, duration=1.0)
+    store = Store(tmp_path / "s.jsonl")
+
+    assert pipeline.preflight(src, store) is None
+    assert store.get(str(src)) is None
+
+
+def test_preflight_records_an_unreadable_file_as_an_error(tmp_path):
+    missing = tmp_path / "gone.mp4"
+    store = Store(tmp_path / "s.jsonl")
+
+    record = pipeline.preflight(missing, store)
+
+    assert record.status == ERROR
+    assert "no such file" in record.note
+
+
 def test_av1_input_is_skipped(av1_clip, tmp_path):
     store = Store(tmp_path / "s.jsonl")
     rec = process(av1_clip, store, _config(tmp_path))

@@ -13,7 +13,7 @@ from pathlib import Path
 
 from .board import StatusBoard
 from .ffrun import Interrupted, stopping
-from .pipeline import Config, is_dry_run_record, process
+from .pipeline import Config, is_dry_run_record, preflight, process
 from .state import DONE, ERROR, Record, Store
 
 VIDEO_SUFFIXES = {".mp4", ".m4v", ".mkv", ".ts", ".flv", ".webm", ".avi",
@@ -120,6 +120,25 @@ def _stopping_on_signal():
             signal.signal(number, handler)
 
 
+def _select_workable(candidates: list[Path], store: Store,
+                     batch: int) -> list[Path]:
+    """Settle the no-sampling verdicts and keep the files that need real work.
+
+    --batch N means N concurrent encodes, so a file that is only going to be
+    skipped or rejected must be resolved here instead of spending a slot.
+    """
+    selected: list[Path] = []
+    for path in candidates:
+        if batch and len(selected) == batch:
+            break
+        record = preflight(path, store)
+        if record is None:
+            selected.append(path)
+        else:
+            log.info("%s %s %s", path, record.status, record.note)
+    return selected
+
+
 def _run_candidate(path: Path, index: int, total: int, store: Store,
                    config: Config, board: StatusBoard) -> Record | None:
     key = str(path)
@@ -179,24 +198,26 @@ def main(argv: list[str] | None = None) -> int:
     except OSError as exc:
         log.error("directory traversal failed under %s: %s", args.root, exc)
         return 2
-    if args.batch:
-        candidates = candidates[:args.batch]
     log.info("%d file(s) to consider", len(candidates))
 
     saved = 0
     interrupted = False
-    if len(candidates) > CONCURRENCY_WARNING:
-        log.warning("running %d file(s) at once: %d VMAF threads, and work "
-                    "space and RAM scale with that count too; bound it with "
-                    "--batch", len(candidates), len(candidates) * args.threads)
-    if candidates:
-        # --batch is the concurrency: one worker per selected candidate.
-        pool = ThreadPoolExecutor(max_workers=len(candidates))
-        try:
-            with _stopping_on_signal():
+    pool = None
+    try:
+        with _stopping_on_signal():
+            selected = _select_workable(candidates, store, args.batch)
+            log.info("%d file(s) to process", len(selected))
+            if len(selected) > CONCURRENCY_WARNING:
+                log.warning("running %d file(s) at once: %d VMAF threads, and "
+                            "work space and RAM scale with that count too; "
+                            "bound it with --batch",
+                            len(selected), len(selected) * args.threads)
+            if selected:
+                # --batch is the concurrency: one worker per selected file.
+                pool = ThreadPoolExecutor(max_workers=len(selected))
                 futures = [pool.submit(_run_candidate, path, index,
-                                       len(candidates), store, config, board)
-                           for index, path in enumerate(candidates, 1)]
+                                       len(selected), store, config, board)
+                           for index, path in enumerate(selected, 1)]
                 for future in as_completed(futures):
                     record = future.result()
                     if record is None:
@@ -204,12 +225,13 @@ def main(argv: list[str] | None = None) -> int:
                     elif (record.status == DONE and record.orig_bytes
                             and record.new_bytes):
                         saved += record.orig_bytes - record.new_bytes
-        except KeyboardInterrupt:
-            interrupted = True
-            log.warning("stopping; files still running are left unrecorded")
-        finally:
+    except (KeyboardInterrupt, Interrupted):
+        interrupted = True
+        log.warning("stopping; files still running are left unrecorded")
+    finally:
+        if pool is not None:
             pool.shutdown(wait=True, cancel_futures=True)
-            board.close()
+        board.close()
 
     log.info("summary: %s", store.summary())
     log.info("reclaimed: %.2f GB", saved / 1e9)

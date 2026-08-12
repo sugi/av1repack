@@ -11,6 +11,13 @@ from av1repack.state import DONE, ERROR, SKIPPED, Record, Store
 from tests.conftest import make_clip
 
 
+def _stub_pipeline(monkeypatch, fake_process, fake_preflight=None):
+    """Fake the worker, and by default settle nothing during selection."""
+    monkeypatch.setattr("av1repack.cli.process", fake_process)
+    monkeypatch.setattr("av1repack.cli.preflight",
+                        fake_preflight or (lambda path, store: None))
+
+
 def test_find_candidates_picks_video_files_recursively(tmp_path):
     (tmp_path / "sub").mkdir()
     make_clip(tmp_path / "a.mp4", duration=1.0)
@@ -120,7 +127,7 @@ def test_main_dry_run_uses_binding_policy_without_touching_files(monkeypatch,
         store.put(record)
         return record
 
-    monkeypatch.setattr("av1repack.cli.process", fake_process)
+    _stub_pipeline(monkeypatch, fake_process)
 
     code = main(["--root", str(media), "--state", str(state),
                  "--retire", str(tmp_path / "ret"),
@@ -151,13 +158,91 @@ def test_main_honours_the_batch_limit(monkeypatch, tmp_path):
         store.put(record)
         return record
 
-    monkeypatch.setattr("av1repack.cli.process", fake_process)
+    _stub_pipeline(monkeypatch, fake_process)
 
     main(["--root", str(media), "--state", str(state),
           "--retire", str(tmp_path / "ret"), "--workdir", str(tmp_path / "w"),
           "--segments", "2", "--seglen", "1", "--batch", "2"])
 
     assert sum(Store(state).summary().values()) == 2
+
+
+def test_an_already_av1_file_does_not_take_a_batch_slot(monkeypatch, av1_clip,
+                                                          tmp_path):
+    media = tmp_path / "media"
+    media.mkdir()
+    av1_clip.rename(media / "a.mkv")               # sorts ahead of the rest
+    for name in ("b.mp4", "c.mp4"):
+        make_clip(media / name, duration=1.0)
+    state = tmp_path / "s.jsonl"
+    processed = []
+
+    def fake_process(path, store, config):
+        processed.append(path.name)
+        record = Record(path=str(path), status=DONE, note="handled")
+        store.put(record)
+        return record
+
+    monkeypatch.setattr("av1repack.cli.process", fake_process)
+
+    assert main(["--root", str(media), "--state", str(state),
+                 "--batch", "2"]) == 0
+    assert sorted(processed) == ["b.mp4", "c.mp4"]
+    assert Store(state).get(str(media / "a.mkv")).note == "already av1"
+
+
+def test_an_unsupported_extension_does_not_take_a_batch_slot(monkeypatch,
+                                                               tmp_path):
+    media = tmp_path / "media"
+    media.mkdir()
+    (media / "a.avi").write_bytes(b"source")       # rejected on its suffix
+    make_clip(media / "b.mp4", duration=1.0)
+    state = tmp_path / "s.jsonl"
+    processed = []
+
+    def fake_process(path, store, config):
+        processed.append(path.name)
+        record = Record(path=str(path), status=DONE, note="handled")
+        store.put(record)
+        return record
+
+    monkeypatch.setattr("av1repack.cli.process", fake_process)
+
+    assert main(["--root", str(media), "--state", str(state),
+                 "--batch", "1"]) == 1
+    assert processed == ["b.mp4"]
+    assert "unsupported AV1 output extension" in Store(state).get(
+        str(media / "a.avi")).note
+
+
+def test_settled_files_are_recorded_before_the_batch_runs(monkeypatch, caplog,
+                                                           tmp_path):
+    media = tmp_path / "media"
+    media.mkdir()
+    for name in ("a.mp4", "b.mp4", "c.mp4"):
+        (media / name).write_bytes(b"source")
+    caplog.set_level(logging.INFO, logger="av1repack")
+
+    def fake_preflight(path, store):
+        if path.name == "b.mp4":
+            return None
+        record = Record(path=str(path), status=SKIPPED, note="already av1")
+        store.put(record)
+        return record
+
+    def fake_process(path, store, config):
+        record = Record(path=str(path), status=DONE, note="handled")
+        store.put(record)
+        return record
+
+    _stub_pipeline(monkeypatch, fake_process, fake_preflight)
+
+    assert main(["--root", str(media), "--state", str(tmp_path / "s.jsonl"),
+                 "--batch", "1"]) == 0
+    assert "3 file(s) to consider" in caplog.text
+    assert "1 file(s) to process" in caplog.text
+    assert "a.mp4 skipped already av1" in caplog.text
+    assert "c.mp4" not in caplog.text        # selection stops once b.mp4 fills it
 
 
 def test_main_runs_the_selected_batch_at_once(monkeypatch, tmp_path):
@@ -174,7 +259,7 @@ def test_main_runs_the_selected_batch_at_once(monkeypatch, tmp_path):
         store.put(record)
         return record
 
-    monkeypatch.setattr("av1repack.cli.process", fake_process)
+    _stub_pipeline(monkeypatch, fake_process)
 
     assert main(["--root", str(media), "--state", str(state),
                  "--batch", "3"]) == 0
@@ -195,7 +280,7 @@ def test_main_batch_zero_runs_every_candidate_at_once(monkeypatch, tmp_path):
         store.put(record)
         return record
 
-    monkeypatch.setattr("av1repack.cli.process", fake_process)
+    _stub_pipeline(monkeypatch, fake_process)
 
     assert main(["--root", str(media), "--state", str(state)]) == 0
     assert sum(Store(state).summary().values()) == 5
@@ -217,7 +302,7 @@ def test_main_reports_reclaimed_bytes_from_every_thread(monkeypatch, caplog,
         store.put(record)
         return record
 
-    monkeypatch.setattr("av1repack.cli.process", fake_process)
+    _stub_pipeline(monkeypatch, fake_process)
 
     assert main(["--root", str(media), "--state", str(state)]) == 0
     assert "reclaimed: 4.00 GB" in caplog.text
@@ -237,7 +322,7 @@ def test_main_leaves_interrupted_candidates_unrecorded(monkeypatch, tmp_path):
         store.put(record)
         return record
 
-    monkeypatch.setattr("av1repack.cli.process", fake_process)
+    _stub_pipeline(monkeypatch, fake_process)
 
     assert main(["--root", str(media), "--state", str(state)]) == 1
     reloaded = Store(state)
@@ -283,7 +368,7 @@ def test_main_drives_the_status_board_on_a_terminal(monkeypatch, tmp_path):
         store.put(record)
         return record
 
-    monkeypatch.setattr("av1repack.cli.process", fake_process)
+    _stub_pipeline(monkeypatch, fake_process)
 
     assert main(["--root", str(media), "--state", str(tmp_path / "s.jsonl")]) == 0
     assert board.rows == [(str(media / "a.mp4"), "a.mp4 starting"),
@@ -305,7 +390,7 @@ def test_main_leaves_progress_in_the_log_without_a_terminal(monkeypatch,
         store.put(record)
         return record
 
-    monkeypatch.setattr("av1repack.cli.process", fake_process)
+    _stub_pipeline(monkeypatch, fake_process)
 
     assert main(["--root", str(media), "--state", str(tmp_path / "s.jsonl")]) == 0
     assert seen == [None]
@@ -323,7 +408,7 @@ def test_main_installs_and_restores_stop_handlers(monkeypatch, tmp_path):
         store.put(record)
         return record
 
-    monkeypatch.setattr("av1repack.cli.process", fake_process)
+    _stub_pipeline(monkeypatch, fake_process)
 
     assert main(["--root", str(media), "--state", str(tmp_path / "s.jsonl")]) == 0
     assert during and all(during[0][number] is not before[number]
@@ -341,7 +426,7 @@ def test_the_installed_handler_marks_the_run_as_stopping(monkeypatch, tmp_path):
         store.put(record)
         return record
 
-    monkeypatch.setattr("av1repack.cli.process", fake_process)
+    _stub_pipeline(monkeypatch, fake_process)
     main(["--root", str(media), "--state", str(tmp_path / "s.jsonl")])
 
     assert not stopping.is_set()
@@ -360,7 +445,7 @@ def test_main_reports_an_interrupted_run(monkeypatch, caplog, tmp_path):
     def fake_process(path, store, config):
         raise KeyboardInterrupt
 
-    monkeypatch.setattr("av1repack.cli.process", fake_process)
+    _stub_pipeline(monkeypatch, fake_process)
 
     assert main(["--root", str(media), "--state", str(tmp_path / "s.jsonl")]) == 1
     assert "stopping" in caplog.text
@@ -380,7 +465,7 @@ def test_main_warns_when_the_concurrency_gets_large(monkeypatch, caplog,
         store.put(record)
         return record
 
-    monkeypatch.setattr("av1repack.cli.process", fake_process)
+    _stub_pipeline(monkeypatch, fake_process)
 
     assert main(["--root", str(media), "--state", str(tmp_path / "s.jsonl"),
                  "--threads", "6"]) == 0
@@ -399,7 +484,7 @@ def test_main_does_not_warn_for_a_small_batch(monkeypatch, caplog, tmp_path):
         store.put(record)
         return record
 
-    monkeypatch.setattr("av1repack.cli.process", fake_process)
+    _stub_pipeline(monkeypatch, fake_process)
 
     assert main(["--root", str(media), "--state", str(tmp_path / "s.jsonl"),
                  "--batch", "4"]) == 0
@@ -410,8 +495,8 @@ def test_main_handles_an_empty_candidate_list(monkeypatch, tmp_path):
     media = tmp_path / "media"
     media.mkdir()
 
-    monkeypatch.setattr(
-        "av1repack.cli.process",
+    _stub_pipeline(
+        monkeypatch,
         lambda *args, **kwargs: pytest.fail("nothing should be processed"))
 
     assert main(["--root", str(media), "--state", str(tmp_path / "s.jsonl")]) == 0
@@ -443,7 +528,7 @@ def test_main_reprocesses_a_persisted_dry_run_record(monkeypatch, tmp_path,
         store.put(record)
         return record
 
-    monkeypatch.setattr("av1repack.cli.process", fake_process)
+    _stub_pipeline(monkeypatch, fake_process)
 
     assert main(["--root", str(media), "--state", str(state)]) == 0
     assert Store(state).get(str(source)).status == DONE
@@ -462,7 +547,7 @@ def test_main_consecutive_batches_skip_terminal_records(monkeypatch, tmp_path):
         store.put(record)
         return record
 
-    monkeypatch.setattr("av1repack.cli.process", fake_process)
+    _stub_pipeline(monkeypatch, fake_process)
 
     assert main(["--root", str(media), "--state", str(state), "--batch", "2"]) == 0
     assert main(["--root", str(media), "--state", str(state), "--batch", "2"]) == 0
@@ -487,7 +572,7 @@ def test_main_skips_generated_done_m4v_aliases(monkeypatch, tmp_path):
         store.put(record)
         return record
 
-    monkeypatch.setattr("av1repack.cli.process", fake_process)
+    _stub_pipeline(monkeypatch, fake_process)
 
     assert main(["--root", str(media), "--state", str(state), "--batch", "1"]) == 0
     assert Store(state).get(str(generated)) is None
@@ -510,7 +595,7 @@ def test_main_processes_current_done_m4v_siblings(monkeypatch, tmp_path):
         store.put(record)
         return record
 
-    monkeypatch.setattr("av1repack.cli.process", fake_process)
+    _stub_pipeline(monkeypatch, fake_process)
 
     assert main(["--root", str(media), "--state", str(state), "--batch", "1"]) == 0
     assert Store(state).get(str(independent)).note == "handled"
@@ -536,7 +621,7 @@ def test_main_excludes_retire_and_workdir_descendants(monkeypatch, tmp_path):
         store.put(record)
         return record
 
-    monkeypatch.setattr("av1repack.cli.process", fake_process)
+    _stub_pipeline(monkeypatch, fake_process)
 
     assert main(["--root", str(root), "--state", str(state),
                  "--retire", str(retire), "--workdir", str(workdir)]) == 0
@@ -559,7 +644,7 @@ def test_main_does_not_exclude_external_or_ancestor_paths(monkeypatch, tmp_path)
         store.put(record)
         return record
 
-    monkeypatch.setattr("av1repack.cli.process", fake_process)
+    _stub_pipeline(monkeypatch, fake_process)
 
     assert main(["--root", str(root), "--state", str(state),
                  "--retire", str(tmp_path), "--workdir", str(external_workdir)]) == 0
@@ -594,7 +679,7 @@ def test_main_returns_one_after_a_per_file_error(monkeypatch, tmp_path):
         store.put(record)
         return record
 
-    monkeypatch.setattr("av1repack.cli.process", fake_process)
+    _stub_pipeline(monkeypatch, fake_process)
 
     assert main(["--root", str(media), "--state", str(tmp_path / "s.jsonl")]) == 1
 
@@ -612,7 +697,7 @@ def test_main_returns_one_for_a_prior_error_after_processing(monkeypatch, tmp_pa
         store.put(record)
         return record
 
-    monkeypatch.setattr("av1repack.cli.process", fake_process)
+    _stub_pipeline(monkeypatch, fake_process)
 
     assert main(["--root", str(media), "--state", str(state)]) == 1
     assert Store(state).get(str(source)).note == "handled"
@@ -628,8 +713,8 @@ def test_main_returns_two_when_directory_traversal_fails(monkeypatch, tmp_path):
         onerror(PermissionError(13, "permission denied", str(media / "closed")))
 
     monkeypatch.setattr("av1repack.cli.os.walk", failing_walk)
-    monkeypatch.setattr(
-        "av1repack.cli.process",
+    _stub_pipeline(
+        monkeypatch,
         lambda *args, **kwargs: pytest.fail("partial traversal was processed"))
 
     assert main(["--root", str(media),

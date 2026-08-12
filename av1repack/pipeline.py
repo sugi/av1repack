@@ -76,10 +76,39 @@ def is_dry_run_record(record: Record | None) -> bool:
             and record.note.startswith(DRY_RUN_PREFIX))
 
 
+def _preflight(path: Path, key: str) -> Record | None:
+    """The verdicts that need no sampling, or None when real work is needed.
+
+    Settled before a batch is formed: a file skipped or rejected here would
+    otherwise occupy one of the concurrent slots for the second it takes.
+    """
+    try:
+        output_format_for(path)
+        if is_unambiguous_av1(path):
+            return Record(path=key, status=SKIPPED, note="already av1")
+    except FfprobeError as exc:
+        _reraise_if_stopping(exc)
+        return Record(path=key, status=ERROR, note=str(exc))
+    except Exception as exc:
+        _reraise_if_stopping(exc)
+        return Record(path=key, status=ERROR,
+                      note=f"{type(exc).__name__}: {exc}")
+    return None
+
+
+def preflight(path: Path, store: Store) -> Record | None:
+    """Record what can be settled without sampling; None if the file needs work."""
+    path = Path(path)
+    record = _preflight(path, str(path))
+    if record is not None:
+        store.put(record)
+    return record
+
+
 def _process_file(path: Path, key: str, config: Config) -> Record:
-    output_format_for(path)
-    if is_unambiguous_av1(path):
-        return Record(path=key, status=SKIPPED, note="already av1")
+    settled = _preflight(path, key)
+    if settled is not None:
+        return settled
     info = probe(path)
     if info.vcodec == "av1":
         return Record(path=key, status=SKIPPED, note="already av1")
