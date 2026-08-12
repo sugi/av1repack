@@ -344,19 +344,6 @@ def test_main_reports_nothing_reclaimed_when_no_file_completed(monkeypatch,
     assert "reclaimed: nothing" in caplog.text
 
 
-@pytest.mark.parametrize(("count", "text"), [
-    (0, "0 B"),
-    (999, "999 B"),
-    (1_000, "1.00 KB"),
-    (3_421_587, "3.42 MB"),
-    (6_000_000_000, "6.00 GB"),
-    (4_500_000_000_000, "4.50 TB"),
-    (9_000_000_000_000_000, "9000.00 TB"),
-])
-def test_sizes_are_scaled_for_reading(count, text):
-    assert cli._size(count) == text
-
-
 def test_main_leaves_interrupted_candidates_unrecorded(monkeypatch, tmp_path):
     media = tmp_path / "media"
     media.mkdir()

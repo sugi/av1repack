@@ -10,6 +10,8 @@ import logging
 import time
 from collections.abc import Callable
 
+from .humanize import clock_text
+
 STEP_PERCENT = 5.0
 HEARTBEAT_SECONDS = 10.0
 
@@ -21,11 +23,6 @@ def _seconds(fields: dict[str, str]) -> float:
         return int(fields.get("out_time_us", "0")) / 1_000_000.0
     except ValueError:
         return 0.0
-
-
-def _clock_text(seconds: float) -> str:
-    whole = int(seconds)
-    return f"{whole // 3600}:{whole // 60 % 60:02d}:{whole % 60:02d}"
 
 
 class Reporter:
@@ -78,9 +75,9 @@ class _Stage:
         elif self.total is not None:
             parts.append(f"{min(seconds * 100.0 / self.total, 100.0):.0f}%")
         if self.total is not None:
-            parts.append(f"{_clock_text(seconds)}/{_clock_text(self.total)}")
+            parts.append(f"{clock_text(seconds)}/{clock_text(self.total)}")
         else:
-            parts.append(_clock_text(seconds))
+            parts.append(clock_text(seconds))
         speed = fields.get("speed", "")
         if speed and speed != "N/A":
             parts.append(f"speed={speed}")

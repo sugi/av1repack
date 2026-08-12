@@ -13,13 +13,13 @@ from pathlib import Path
 
 from .board import StatusBoard
 from .ffrun import Interrupted, stopping
+from .humanize import size_text
 from .pipeline import Config, is_dry_run_record, preflight, process
 from .state import DONE, ERROR, Record, Store
 
 VIDEO_SUFFIXES = {".mp4", ".m4v", ".mkv", ".ts", ".flv", ".webm", ".avi",
                   ".wmv", ".mov"}
 CONCURRENCY_WARNING = 8
-SIZE_UNITS = ("B", "KB", "MB", "GB", "TB")
 
 log = logging.getLogger("av1repack")
 
@@ -39,14 +39,6 @@ def find_candidates(root: Path, suffixes: set[str] = VIDEO_SUFFIXES,
         candidates.extend(current / name for name in filenames
                           if (current / name).suffix.lower() in suffixes)
     return sorted(candidates)
-
-
-def _size(count: float) -> str:
-    """Decimal units, matching how drives and ffprobe report sizes."""
-    for unit in SIZE_UNITS:
-        if abs(count) < 1000.0 or unit == SIZE_UNITS[-1]:
-            return f"{count:.0f} {unit}" if unit == "B" else f"{count:.2f} {unit}"
-        count /= 1000.0
 
 
 def _nonnegative_int(value: str) -> int:
@@ -262,7 +254,7 @@ def main(argv: list[str] | None = None) -> int:
     log.info("summary: %s", store.summary())
     if before:
         log.info("reclaimed: %s (%s -> %s, %.1f%% of original)",
-                 _size(before - after), _size(before), _size(after),
+                 size_text(before - after), size_text(before), size_text(after),
                  after / before * 100)
     else:
         log.info("reclaimed: nothing")
