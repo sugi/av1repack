@@ -163,3 +163,97 @@ def test_the_handler_sends_records_through_the_board():
                                    "hello", None, None))
 
     assert stream.getvalue() == "\x1b[1A\x1b[Jhello\n\x1b[2Kone\n"
+
+
+def test_the_header_is_drawn_above_the_rows():
+    board, stream = _board()
+    board.header(lambda: "overall 1/2 files")
+    _reset(stream)
+
+    board.update("/a.mp4", "one")
+
+    assert stream.getvalue() == (
+        "\x1b[1A\x1b[J\x1b[2Koverall 1/2 files\n\x1b[2Kone\n")
+
+
+def test_the_header_alone_draws_without_any_rows():
+    board, stream = _board()
+
+    board.header(lambda: "overall 0/2 files")
+
+    assert stream.getvalue() == "\x1b[2Koverall 0/2 files\n"
+
+
+def test_a_header_source_returning_none_draws_no_header():
+    board, stream = _board()
+    board.header(lambda: None)
+
+    board.update("/a.mp4", "one")
+
+    assert stream.getvalue() == "\x1b[2Kone\n"
+
+
+def test_the_header_survives_the_height_truncation():
+    board, stream = _board(lines=5)
+    board.header(lambda: "overall")
+    for index in range(5):
+        board.update(f"/{index}.mp4", f"row {index}")
+    _reset(stream)
+
+    board.update("/0.mp4", "row 0")
+
+    assert stream.getvalue() == (
+        "\x1b[3A\x1b[J\x1b[2Koverall\n\x1b[2Krow 0\n\x1b[2K... and 4 more\n")
+
+
+def test_a_header_with_no_room_left_crowds_out_the_rows():
+    board, stream = _board(lines=3)
+    board.header(lambda: "overall")
+    _reset(stream)
+
+    board.update("/a.mp4", "one")
+
+    assert stream.getvalue() == "\x1b[1A\x1b[J\x1b[2Koverall\n"
+
+
+def test_a_log_line_erases_the_header_with_the_rows():
+    board, stream = _board()
+    board.header(lambda: "overall")
+    board.update("/a.mp4", "one")
+    _reset(stream)
+
+    board.log("finished")
+
+    assert stream.getvalue() == (
+        "\x1b[2A\x1b[Jfinished\n\x1b[2Koverall\n\x1b[2Kone\n")
+
+
+def test_refresh_redraws_the_block_with_a_fresh_header():
+    board, stream = _board()
+    headers = iter(["overall 1/2", "overall 2/2"])
+    board.header(lambda: next(headers))
+    _reset(stream)
+
+    board.refresh()
+
+    assert stream.getvalue() == "\x1b[1A\x1b[J\x1b[2Koverall 2/2\n"
+
+
+def test_close_drops_the_header_so_a_later_refresh_draws_nothing():
+    board, stream = _board()
+    board.header(lambda: "overall")
+    board.close()
+    _reset(stream)
+
+    board.refresh()
+
+    assert stream.getvalue() == ""
+
+
+def test_without_a_tty_the_header_writes_nothing():
+    board, stream = _board(tty=False)
+
+    board.header(lambda: "overall")
+    board.refresh()
+
+    assert stream.getvalue() == ""
