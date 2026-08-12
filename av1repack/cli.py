@@ -19,6 +19,7 @@ from .state import DONE, ERROR, Record, Store
 VIDEO_SUFFIXES = {".mp4", ".m4v", ".mkv", ".ts", ".flv", ".webm", ".avi",
                   ".wmv", ".mov"}
 CONCURRENCY_WARNING = 8
+SIZE_UNITS = ("B", "KB", "MB", "GB", "TB")
 
 log = logging.getLogger("av1repack")
 
@@ -38,6 +39,14 @@ def find_candidates(root: Path, suffixes: set[str] = VIDEO_SUFFIXES,
         candidates.extend(current / name for name in filenames
                           if (current / name).suffix.lower() in suffixes)
     return sorted(candidates)
+
+
+def _size(count: float) -> str:
+    """Decimal units, matching how drives and ffprobe report sizes."""
+    for unit in SIZE_UNITS:
+        if abs(count) < 1000.0 or unit == SIZE_UNITS[-1]:
+            return f"{count:.0f} {unit}" if unit == "B" else f"{count:.2f} {unit}"
+        count /= 1000.0
 
 
 def _nonnegative_int(value: str) -> int:
@@ -209,7 +218,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     log.info("%d file(s) to consider", len(candidates))
 
-    saved = 0
+    before = after = 0
     interrupted = False
     pool = None
     try:
@@ -233,7 +242,8 @@ def main(argv: list[str] | None = None) -> int:
                         interrupted = True
                     elif (record.status == DONE and record.orig_bytes
                             and record.new_bytes):
-                        saved += record.orig_bytes - record.new_bytes
+                        before += record.orig_bytes
+                        after += record.new_bytes
     except (KeyboardInterrupt, Interrupted):
         interrupted = True
         log.warning("stopping; files still running are left unrecorded")
@@ -243,7 +253,12 @@ def main(argv: list[str] | None = None) -> int:
         board.close()
 
     log.info("summary: %s", store.summary())
-    log.info("reclaimed: %.2f GB", saved / 1e9)
+    if before:
+        log.info("reclaimed: %s (%s -> %s, %.1f%% of original)",
+                 _size(before - after), _size(before), _size(after),
+                 after / before * 100)
+    else:
+        log.info("reclaimed: nothing")
     return 1 if interrupted or store.summary().get(ERROR, 0) else 0
 
 

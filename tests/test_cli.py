@@ -7,7 +7,7 @@ import pytest
 import av1repack.cli as cli
 from av1repack.cli import build_parser, find_candidates, main
 from av1repack.ffrun import Interrupted, stopping
-from av1repack.state import DONE, ERROR, SKIPPED, Record, Store
+from av1repack.state import DONE, ERROR, SIZE_FAIL, SKIPPED, Record, Store
 from tests.conftest import make_clip
 
 
@@ -305,7 +305,40 @@ def test_main_reports_reclaimed_bytes_from_every_thread(monkeypatch, caplog,
     _stub_pipeline(monkeypatch, fake_process)
 
     assert main(["--root", str(media), "--state", str(state)]) == 0
-    assert "reclaimed: 4.00 GB" in caplog.text
+    assert ("reclaimed: 4.00 GB (6.00 GB -> 2.00 GB, 33.3% of original)"
+            in caplog.text)
+
+
+def test_main_reports_nothing_reclaimed_when_no_file_completed(monkeypatch,
+                                                                caplog,
+                                                                tmp_path):
+    media = _one_candidate(tmp_path)
+    caplog.set_level(logging.INFO, logger="av1repack")
+
+    def fake_process(path, store, config):
+        record = Record(path=str(path), status=SIZE_FAIL,
+                        orig_bytes=100, new_bytes=90,
+                        note="final is 90.0% of source")
+        store.put(record)
+        return record
+
+    _stub_pipeline(monkeypatch, fake_process)
+
+    assert main(["--root", str(media), "--state", str(tmp_path / "s.jsonl")]) == 0
+    assert "reclaimed: nothing" in caplog.text
+
+
+@pytest.mark.parametrize(("count", "text"), [
+    (0, "0 B"),
+    (999, "999 B"),
+    (1_000, "1.00 KB"),
+    (3_421_587, "3.42 MB"),
+    (6_000_000_000, "6.00 GB"),
+    (4_500_000_000_000, "4.50 TB"),
+    (9_000_000_000_000_000, "9000.00 TB"),
+])
+def test_sizes_are_scaled_for_reading(count, text):
+    assert cli._size(count) == text
 
 
 def test_main_leaves_interrupted_candidates_unrecorded(monkeypatch, tmp_path):
