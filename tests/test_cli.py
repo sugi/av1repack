@@ -90,6 +90,17 @@ def test_parser_rejects_negative_batch():
     assert error.value.code == 2
 
 
+def test_parser_rejects_a_negative_limit():
+    with pytest.raises(SystemExit) as error:
+        build_parser().parse_args(["--root", "/x", "--limit", "-1"])
+
+    assert error.value.code == 2
+
+
+def test_limit_defaults_to_draining_everything():
+    assert build_parser().parse_args(["--root", "/x"]).limit == 0
+
+
 def test_main_exits_zero_for_a_vfr_av1_only_candidate(av1_vfr_clip,
                                                        monkeypatch, tmp_path):
     root = tmp_path / "media"
@@ -146,7 +157,7 @@ def test_main_dry_run_uses_binding_policy_without_touching_files(monkeypatch,
     assert (seen[0].segments, seen[0].seglen, seen[0].threads) == (2, 1.0, 3)
 
 
-def test_main_honours_the_batch_limit(monkeypatch, tmp_path):
+def test_main_honours_the_limit(monkeypatch, tmp_path):
     media = tmp_path / "media"
     media.mkdir()
     for name in ("a.mp4", "b.mp4", "c.mp4"):
@@ -162,7 +173,7 @@ def test_main_honours_the_batch_limit(monkeypatch, tmp_path):
 
     main(["--root", str(media), "--state", str(state),
           "--retire", str(tmp_path / "ret"), "--workdir", str(tmp_path / "w"),
-          "--segments", "2", "--seglen", "1", "--batch", "2"])
+          "--segments", "2", "--seglen", "1", "--limit", "2"])
 
     assert sum(Store(state).summary().values()) == 2
 
@@ -186,7 +197,7 @@ def test_an_already_av1_file_does_not_take_a_batch_slot(monkeypatch, av1_clip,
     monkeypatch.setattr("av1repack.cli.process", fake_process)
 
     assert main(["--root", str(media), "--state", str(state),
-                 "--batch", "2"]) == 0
+                 "--limit", "2"]) == 0
     assert sorted(processed) == ["b.mp4", "c.mp4"]
     assert Store(state).get(str(media / "a.mkv")).note == "already av1"
 
@@ -209,7 +220,7 @@ def test_an_unsupported_extension_does_not_take_a_batch_slot(monkeypatch,
     monkeypatch.setattr("av1repack.cli.process", fake_process)
 
     assert main(["--root", str(media), "--state", str(state),
-                 "--batch", "1"]) == 1
+                 "--limit", "1"]) == 1
     assert processed == ["b.mp4"]
     assert "unsupported AV1 output extension" in Store(state).get(
         str(media / "a.avi")).note
@@ -238,7 +249,7 @@ def test_settled_files_are_recorded_before_the_batch_runs(monkeypatch, caplog,
     _stub_pipeline(monkeypatch, fake_process, fake_preflight)
 
     assert main(["--root", str(media), "--state", str(tmp_path / "s.jsonl"),
-                 "--batch", "1"]) == 0
+                 "--limit", "1"]) == 0
     assert "3 file(s) to consider" in caplog.text
     assert "1 file(s) to process" in caplog.text
     assert "a.mp4 skipped already av1" in caplog.text
@@ -262,7 +273,7 @@ def test_main_runs_the_selected_batch_at_once(monkeypatch, tmp_path):
     _stub_pipeline(monkeypatch, fake_process)
 
     assert main(["--root", str(media), "--state", str(state),
-                 "--batch", "3"]) == 0
+                 "--limit", "3"]) == 0
     assert sum(Store(state).summary().values()) == 3
 
 
@@ -485,8 +496,80 @@ def test_main_reports_an_interrupted_run(monkeypatch, caplog, tmp_path):
     assert Store(tmp_path / "s.jsonl").get(str(media / "a.mp4")) is None
 
 
-def test_main_warns_when_the_concurrency_gets_large(monkeypatch, caplog,
-                                                      tmp_path):
+def test_main_drains_every_candidate_at_the_batch_width(monkeypatch, tmp_path):
+    media = tmp_path / "media"
+    media.mkdir()
+    for name in ("a.mp4", "b.mp4", "c.mp4", "d.mp4", "e.mp4"):
+        (media / name).write_bytes(b"source")
+    state = tmp_path / "s.jsonl"
+    guard = threading.Lock()
+    live = peak = 0
+
+    def fake_process(path, store, config):
+        nonlocal live, peak
+        with guard:
+            live += 1
+            peak = max(peak, live)
+        record = Record(path=str(path), status=DONE, note="handled")
+        store.put(record)
+        with guard:
+            live -= 1
+        return record
+
+    _stub_pipeline(monkeypatch, fake_process)
+
+    assert main(["--root", str(media), "--state", str(state),
+                 "--batch", "2"]) == 0
+    assert sum(Store(state).summary().values()) == 5
+    assert peak <= 2
+
+
+def test_main_runs_the_batch_width_concurrently_while_draining(monkeypatch,
+                                                                tmp_path):
+    media = tmp_path / "media"
+    media.mkdir()
+    for name in ("a.mp4", "b.mp4", "c.mp4", "d.mp4", "e.mp4", "f.mp4"):
+        (media / name).write_bytes(b"source")
+    state = tmp_path / "s.jsonl"
+    # Two workers move in lockstep, so an even count pairs off cleanly and any
+    # worker left alone at the barrier fails the test.
+    barrier = threading.Barrier(2, timeout=10)
+
+    def fake_process(path, store, config):
+        barrier.wait()
+        record = Record(path=str(path), status=DONE, note="handled")
+        store.put(record)
+        return record
+
+    _stub_pipeline(monkeypatch, fake_process)
+
+    assert main(["--root", str(media), "--state", str(state),
+                 "--batch", "2"]) == 0
+    assert sum(Store(state).summary().values()) == 6
+
+
+def test_batch_and_limit_compose(monkeypatch, tmp_path):
+    media = tmp_path / "media"
+    media.mkdir()
+    for name in ("a.mp4", "b.mp4", "c.mp4", "d.mp4", "e.mp4"):
+        (media / name).write_bytes(b"source")
+    state = tmp_path / "s.jsonl"
+
+    def fake_process(path, store, config):
+        record = Record(path=str(path), status=DONE, note="handled")
+        store.put(record)
+        return record
+
+    _stub_pipeline(monkeypatch, fake_process)
+
+    assert main(["--root", str(media), "--state", str(state),
+                 "--batch", "2", "--limit", "3"]) == 0
+    assert sum(Store(state).summary().values()) == 3
+
+
+def test_the_concurrency_warning_fires_on_an_unbounded_batch(monkeypatch,
+                                                              caplog,
+                                                              tmp_path):
     media = tmp_path / "media"
     media.mkdir()
     for index in range(9):
@@ -505,11 +588,14 @@ def test_main_warns_when_the_concurrency_gets_large(monkeypatch, caplog,
     assert "running 9 file(s) at once: 54 VMAF threads" in caplog.text
 
 
-def test_main_does_not_warn_for_a_small_batch(monkeypatch, caplog, tmp_path):
+def test_the_concurrency_warning_counts_workers_not_selected_files(monkeypatch,
+                                                                    caplog,
+                                                                    tmp_path):
     media = tmp_path / "media"
     media.mkdir()
-    for index in range(9):
-        (media / f"{index}.mp4").write_bytes(b"source")
+    for index in range(12):
+        (media / f"{index:02d}.mp4").write_bytes(b"source")
+    state = tmp_path / "s.jsonl"
     caplog.set_level(logging.WARNING, logger="av1repack")
 
     def fake_process(path, store, config):
@@ -519,8 +605,9 @@ def test_main_does_not_warn_for_a_small_batch(monkeypatch, caplog, tmp_path):
 
     _stub_pipeline(monkeypatch, fake_process)
 
-    assert main(["--root", str(media), "--state", str(tmp_path / "s.jsonl"),
+    assert main(["--root", str(media), "--state", str(state),
                  "--batch", "4"]) == 0
+    assert sum(Store(state).summary().values()) == 12
     assert "at once" not in caplog.text
 
 
@@ -582,8 +669,8 @@ def test_main_consecutive_batches_skip_terminal_records(monkeypatch, tmp_path):
 
     _stub_pipeline(monkeypatch, fake_process)
 
-    assert main(["--root", str(media), "--state", str(state), "--batch", "2"]) == 0
-    assert main(["--root", str(media), "--state", str(state), "--batch", "2"]) == 0
+    assert main(["--root", str(media), "--state", str(state), "--limit", "2"]) == 0
+    assert main(["--root", str(media), "--state", str(state), "--limit", "2"]) == 0
     assert Store(state).get(str(paths[2])).note == "handled"
     assert Store(state).get(str(paths[3])).note == "handled"
     assert Store(state).get(str(paths[4])) is None
@@ -607,7 +694,7 @@ def test_main_skips_generated_done_m4v_aliases(monkeypatch, tmp_path):
 
     _stub_pipeline(monkeypatch, fake_process)
 
-    assert main(["--root", str(media), "--state", str(state), "--batch", "1"]) == 0
+    assert main(["--root", str(media), "--state", str(state), "--limit", "1"]) == 0
     assert Store(state).get(str(generated)) is None
     assert Store(state).get(str(independent)).note == "handled"
 
@@ -630,7 +717,7 @@ def test_main_processes_current_done_m4v_siblings(monkeypatch, tmp_path):
 
     _stub_pipeline(monkeypatch, fake_process)
 
-    assert main(["--root", str(media), "--state", str(state), "--batch", "1"]) == 0
+    assert main(["--root", str(media), "--state", str(state), "--limit", "1"]) == 0
     assert Store(state).get(str(independent)).note == "handled"
 
 

@@ -91,8 +91,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--threads", type=_positive_int, default=6,
                         help="VMAF worker threads")
     parser.add_argument("--batch", type=_nonnegative_int, default=0,
-                        help="process this many candidates at once "
-                             "(0 = every candidate at once)")
+                        help="how many files run at once "
+                             "(0 = every selected file at once)")
+    parser.add_argument("--limit", type=_nonnegative_int, default=0,
+                        help="stop after this many files that need work "
+                             "(0 = every candidate)")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--verbose", action="store_true")
     return parser
@@ -134,15 +137,15 @@ def _stopping_on_signal():
 
 
 def _select_workable(candidates: list[Path], store: Store,
-                     batch: int) -> list[Path]:
+                     limit: int) -> list[Path]:
     """Settle the no-sampling verdicts and keep the files that need real work.
 
-    --batch N means N concurrent encodes, so a file that is only going to be
-    skipped or rejected must be resolved here instead of spending a slot.
+    A file that is only going to be skipped or rejected is resolved here rather
+    than in a worker, so --limit counts files that need real work.
     """
     selected: list[Path] = []
     for path in candidates:
-        if batch and len(selected) == batch:
+        if limit and len(selected) == limit:
             break
         record = preflight(path, store)
         if record is None:
@@ -223,16 +226,16 @@ def main(argv: list[str] | None = None) -> int:
     pool = None
     try:
         with _stopping_on_signal():
-            selected = _select_workable(candidates, store, args.batch)
+            selected = _select_workable(candidates, store, args.limit)
             log.info("%d file(s) to process", len(selected))
-            if len(selected) > CONCURRENCY_WARNING:
+            workers = args.batch or len(selected)
+            if workers > CONCURRENCY_WARNING:
                 log.warning("running %d file(s) at once: %d VMAF threads, and "
                             "work space and RAM scale with that count too; "
                             "bound it with --batch",
-                            len(selected), len(selected) * args.threads)
+                            workers, workers * args.threads)
             if selected:
-                # --batch is the concurrency: one worker per selected file.
-                pool = ThreadPoolExecutor(max_workers=len(selected))
+                pool = ThreadPoolExecutor(max_workers=workers)
                 futures = [pool.submit(_run_candidate, path, index,
                                        len(selected), store, config, board)
                            for index, path in enumerate(selected, 1)]
