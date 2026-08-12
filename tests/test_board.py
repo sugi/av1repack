@@ -110,6 +110,18 @@ def test_removing_a_row_shrinks_the_block():
     assert stream.getvalue() == "\x1b[2A\x1b[J\x1b[2Ktwo\n"
 
 
+def test_removing_a_row_leaves_the_header_in_place():
+    board, stream = _board()
+    board.header(lambda: "overall")
+    board.update("/a.mp4", "one")
+    board.update("/b.mp4", "two")
+    _reset(stream)
+
+    board.remove("/a.mp4")
+
+    assert stream.getvalue() == "\x1b[3A\x1b[J\x1b[2Koverall\n\x1b[2Ktwo\n"
+
+
 def test_removing_the_last_row_leaves_nothing_drawn():
     board, stream = _board()
     board.update("/a.mp4", "one")

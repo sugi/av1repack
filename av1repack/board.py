@@ -21,7 +21,6 @@ import logging
 import shutil
 import sys
 import threading
-
 from collections.abc import Callable
 
 CURSOR_UP = "\x1b[{n}A"
