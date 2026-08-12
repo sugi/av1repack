@@ -101,6 +101,10 @@ def test_limit_defaults_to_draining_everything():
     assert build_parser().parse_args(["--root", "/x"]).limit == 0
 
 
+def test_jobs_defaults_to_one_file_at_a_time():
+    assert build_parser().parse_args(["--root", "/x"]).jobs == 1
+
+
 def test_main_exits_zero_for_a_vfr_av1_only_candidate(av1_vfr_clip,
                                                        monkeypatch, tmp_path):
     root = tmp_path / "media"
@@ -273,11 +277,11 @@ def test_main_runs_the_selected_files_at_once(monkeypatch, tmp_path):
     _stub_pipeline(monkeypatch, fake_process)
 
     assert main(["--root", str(media), "--state", str(state),
-                 "--limit", "3"]) == 0
+                 "--jobs", "3", "--limit", "3"]) == 0
     assert sum(Store(state).summary().values()) == 3
 
 
-def test_main_batch_zero_runs_every_candidate_at_once(monkeypatch, tmp_path):
+def test_jobs_zero_runs_every_selected_file_at_once(monkeypatch, tmp_path):
     media = tmp_path / "media"
     media.mkdir()
     for name in ("a.mp4", "b.mp4", "c.mp4", "d.mp4", "e.mp4"):
@@ -293,7 +297,8 @@ def test_main_batch_zero_runs_every_candidate_at_once(monkeypatch, tmp_path):
 
     _stub_pipeline(monkeypatch, fake_process)
 
-    assert main(["--root", str(media), "--state", str(state)]) == 0
+    assert main(["--root", str(media), "--state", str(state),
+                 "--jobs", "0"]) == 0
     assert sum(Store(state).summary().values()) == 5
 
 
@@ -620,7 +625,7 @@ def test_the_concurrency_warning_fires_on_unbounded_jobs(monkeypatch,
     _stub_pipeline(monkeypatch, fake_process)
 
     assert main(["--root", str(media), "--state", str(tmp_path / "s.jsonl"),
-                 "--threads", "6"]) == 0
+                 "--jobs", "0", "--threads", "6"]) == 0
     assert "running 9 file(s) at once: 54 VMAF threads" in caplog.text
 
 

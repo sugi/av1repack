@@ -90,7 +90,7 @@ def build_parser() -> argparse.ArgumentParser:
                         help="seconds in each quality sample segment")
     parser.add_argument("--threads", type=_positive_int, default=6,
                         help="VMAF worker threads")
-    parser.add_argument("--jobs", type=_nonnegative_int, default=0,
+    parser.add_argument("--jobs", type=_nonnegative_int, default=1,
                         help="how many files run at once "
                              "(0 = every selected file at once)")
     parser.add_argument("--limit", type=_nonnegative_int, default=0,
