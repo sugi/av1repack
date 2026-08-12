@@ -382,15 +382,25 @@ class _FakeBoard:
         self.closed = False
         self.header_source = None
         self.refreshed = 0
+        # The real board evaluates the header source whenever it redraws, which
+        # is what these two calls trigger; sampling it here is what lets a test
+        # see what the header would have shown at that moment.
+        self.headers_at_update = []
+        self.headers_at_remove = []
 
     def handler(self):
         return logging.NullHandler()
 
+    def _sample(self):
+        return self.header_source() if self.header_source is not None else None
+
     def update(self, key, line):
         self.rows.append((key, line))
+        self.headers_at_update.append(self._sample())
 
     def remove(self, key):
         self.removed.append(key)
+        self.headers_at_remove.append(self._sample())
 
     def header(self, source):
         self.header_source = source
@@ -1039,3 +1049,23 @@ def test_the_overall_line_is_logged_per_file_without_a_terminal(monkeypatch,
 
     assert main(["--root", str(media), "--state", str(tmp_path / "s.jsonl")]) == 0
     assert "overall 1/1 files 100% 6/6 B 0 running" in caplog.text
+
+
+def test_the_counts_move_before_the_board_redraws(monkeypatch, tmp_path):
+    """A redraw triggered by update or remove must already carry the new counts."""
+    media = _one_candidate(tmp_path)
+    board = _FakeBoard()
+    monkeypatch.setattr(cli, "StatusBoard", lambda: board)
+
+    def fake_process(path, store, config):
+        record = Record(path=str(path), status=DONE, note="handled")
+        store.put(record)
+        return record
+
+    _stub_pipeline(monkeypatch, fake_process)
+
+    assert main(["--root", str(media), "--state", str(tmp_path / "s.jsonl")]) == 0
+    assert board.headers_at_update[0].startswith(
+        "overall 0/1 files 0% 0/6 B 1 running ")
+    assert board.headers_at_remove[0].startswith(
+        "overall 1/1 files 100% 6/6 B 0 running ")
