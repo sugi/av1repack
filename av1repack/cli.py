@@ -202,6 +202,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.retire is None:
         log.warning("no --retire: each replaced original is overwritten and "
                     "cannot be recovered")
+    elif not args.limit:
+        log.warning("--retire with no --limit: retired originals accumulate "
+                    "for the whole run, so free space drops by the size of "
+                    "every output until they are deleted")
 
     store = Store(args.state)
     config = Config(floor_mean=94.0, floor_p5=90.0,

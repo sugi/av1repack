@@ -440,6 +440,42 @@ def test_main_leaves_progress_in_the_log_without_a_terminal(monkeypatch,
     assert seen == [None]
 
 
+def test_main_warns_about_retiring_a_whole_library(monkeypatch, caplog,
+                                                    tmp_path):
+    media = _one_candidate(tmp_path)
+    caplog.set_level(logging.WARNING, logger="av1repack")
+
+    def fake_process(path, store, config):
+        record = Record(path=str(path), status=DONE, note="handled")
+        store.put(record)
+        return record
+
+    _stub_pipeline(monkeypatch, fake_process)
+
+    assert main(["--root", str(media), "--state", str(tmp_path / "s.jsonl"),
+                 "--retire", str(tmp_path / "ret"),
+                 "--workdir", str(tmp_path / "w")]) == 0
+    assert "retired originals accumulate" in caplog.text
+
+
+def test_main_does_not_warn_when_retiring_a_bounded_run(monkeypatch, caplog,
+                                                         tmp_path):
+    media = _one_candidate(tmp_path)
+    caplog.set_level(logging.WARNING, logger="av1repack")
+
+    def fake_process(path, store, config):
+        record = Record(path=str(path), status=DONE, note="handled")
+        store.put(record)
+        return record
+
+    _stub_pipeline(monkeypatch, fake_process)
+
+    assert main(["--root", str(media), "--state", str(tmp_path / "s.jsonl"),
+                 "--retire", str(tmp_path / "ret"), "--limit", "1",
+                 "--workdir", str(tmp_path / "w")]) == 0
+    assert "retired originals accumulate" not in caplog.text
+
+
 def test_main_installs_and_restores_stop_handlers(monkeypatch, tmp_path):
     media = _one_candidate(tmp_path)
     before = {number: signal.getsignal(number)
