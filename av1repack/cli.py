@@ -7,6 +7,7 @@ import math
 import os
 import signal
 import sys
+import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from pathlib import Path
@@ -16,10 +17,12 @@ from .ffrun import Interrupted, stopping
 from .humanize import size_text
 from .pipeline import Config, is_dry_run_record, preflight, process
 from .state import DONE, ERROR, Record, Store
+from .totals import Totals
 
 VIDEO_SUFFIXES = {".mp4", ".m4v", ".mkv", ".ts", ".flv", ".webm", ".avi",
                   ".wmv", ".mov"}
 CONCURRENCY_WARNING = 8
+TICK_SECONDS = 1.0
 
 log = logging.getLogger("av1repack")
 
@@ -39,6 +42,14 @@ def find_candidates(root: Path, suffixes: set[str] = VIDEO_SUFFIXES,
         candidates.extend(current / name for name in filenames
                           if (current / name).suffix.lower() in suffixes)
     return sorted(candidates)
+
+
+def _file_size(path: Path) -> int:
+    """A candidate that vanished between the walk and here weighs nothing."""
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
 
 
 def _nonnegative_int(value: str) -> int:
@@ -128,28 +139,59 @@ def _stopping_on_signal():
             signal.signal(number, handler)
 
 
-def _select_workable(candidates: list[Path], store: Store,
-                     limit: int) -> list[Path]:
+@contextmanager
+def _ticking(board: StatusBoard):
+    """Keep the block redrawing so the run clock advances.
+
+    Nothing redraws during selection, and a running file can go minutes without
+    an ffmpeg progress block while its output is moved into place.
+    """
+    if not board.active:
+        yield
+        return
+
+    stop = threading.Event()
+
+    def tick():
+        while not stop.wait(TICK_SECONDS):
+            board.refresh()
+
+    thread = threading.Thread(target=tick, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join()
+
+
+def _select_workable(candidates: list[Path], store: Store, limit: int,
+                     totals: Totals) -> list[Path]:
     """Settle the no-sampling verdicts and keep the files that need real work.
 
     A file that is only going to be skipped or rejected is resolved here rather
     than in a worker, so --limit counts files that need real work.
     """
     selected: list[Path] = []
+    totals.begin_selection(len(candidates))
     for path in candidates:
         if limit and len(selected) == limit:
             break
         record = preflight(path, store)
         if record is None:
             selected.append(path)
+            totals.saw(path, _file_size(path))
         else:
+            totals.saw(path, None)
             log.info("%s %s %s", path, record.status, record.note)
     return selected
 
 
 def _run_candidate(path: Path, index: int, total: int, store: Store,
-                   config: Config, board: StatusBoard) -> Record | None:
+                   config: Config, board: StatusBoard,
+                   totals: Totals) -> Record | None:
     key = str(path)
+    totals.start()
     board.update(key, f"{path.name} starting")
     log.info("[%d/%d] start %s", index, total, path)
     try:
@@ -159,6 +201,7 @@ def _run_candidate(path: Path, index: int, total: int, store: Store,
                     index, total, path, exc)
         return None
     finally:
+        totals.finish(path)
         board.remove(key)
     if record.status == DONE and record.orig_bytes and record.new_bytes:
         log.info("[%d/%d] %s done crf=%s %.1f%% of original vmaf=%.2f/%.2f",
@@ -174,6 +217,8 @@ def _run_candidate(path: Path, index: int, total: int, store: Store,
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     board = StatusBoard()
+    totals = Totals()
+    board.header(totals.line)
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(message)s", datefmt="%H:%M:%S",
                         handlers=[board.handler()] if board.active else None)
@@ -221,9 +266,10 @@ def main(argv: list[str] | None = None) -> int:
     interrupted = False
     pool = None
     try:
-        with _stopping_on_signal():
-            selected = _select_workable(candidates, store, args.limit)
+        with _stopping_on_signal(), _ticking(board):
+            selected = _select_workable(candidates, store, args.limit, totals)
             log.info("%d file(s) to process", len(selected))
+            totals.begin_run()
             workers = args.jobs or len(selected)
             if workers > CONCURRENCY_WARNING:
                 log.warning("running %d file(s) at once: %d VMAF threads, and "
@@ -233,10 +279,13 @@ def main(argv: list[str] | None = None) -> int:
             if selected:
                 pool = ThreadPoolExecutor(max_workers=workers)
                 futures = [pool.submit(_run_candidate, path, index,
-                                       len(selected), store, config, board)
+                                       len(selected), store, config, board,
+                                       totals)
                            for index, path in enumerate(selected, 1)]
                 for future in as_completed(futures):
                     record = future.result()
+                    if not board.active:
+                        log.info("%s", totals.line())
                     if record is None:
                         interrupted = True
                     elif (record.status == DONE and record.orig_bytes

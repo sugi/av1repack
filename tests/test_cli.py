@@ -1,6 +1,7 @@
 import logging
 import signal
 import threading
+import time
 
 import pytest
 
@@ -379,6 +380,8 @@ class _FakeBoard:
         self.rows = []
         self.removed = []
         self.closed = False
+        self.header_source = None
+        self.refreshed = 0
 
     def handler(self):
         return logging.NullHandler()
@@ -388,6 +391,12 @@ class _FakeBoard:
 
     def remove(self, key):
         self.removed.append(key)
+
+    def header(self, source):
+        self.header_source = source
+
+    def refresh(self):
+        self.refreshed += 1
 
     def close(self):
         self.closed = True
@@ -912,3 +921,121 @@ def test_main_returns_two_when_directory_traversal_fails(monkeypatch, tmp_path):
 
     assert main(["--root", str(media),
                  "--state", str(tmp_path / "s.jsonl")]) == 2
+
+
+def test_the_header_reports_selection_before_the_run(monkeypatch, tmp_path):
+    media = _one_candidate(tmp_path)
+    board = _FakeBoard()
+    monkeypatch.setattr(cli, "StatusBoard", lambda: board)
+    seen = []
+
+    def fake_preflight(path, store):
+        seen.append(board.header_source())
+        return None
+
+    def fake_process(path, store, config):
+        record = Record(path=str(path), status=DONE, note="handled")
+        store.put(record)
+        return record
+
+    _stub_pipeline(monkeypatch, fake_process, fake_preflight)
+
+    assert main(["--root", str(media), "--state", str(tmp_path / "s.jsonl")]) == 0
+    assert seen[0].startswith("selecting 0/1 candidates 0 to process ")
+
+
+def test_the_header_reports_the_run_once_files_are_working(monkeypatch,
+                                                            tmp_path):
+    media = _one_candidate(tmp_path)
+    board = _FakeBoard()
+    monkeypatch.setattr(cli, "StatusBoard", lambda: board)
+    seen = []
+
+    def fake_process(path, store, config):
+        seen.append(board.header_source())
+        record = Record(path=str(path), status=DONE, note="handled")
+        store.put(record)
+        return record
+
+    _stub_pipeline(monkeypatch, fake_process)
+
+    assert main(["--root", str(media), "--state", str(tmp_path / "s.jsonl")]) == 0
+    assert seen[0].startswith("overall 0/1 files 0% 0/6 B 1 running ")
+
+
+def test_a_candidate_that_vanishes_before_sizing_weighs_nothing(monkeypatch,
+                                                                 tmp_path):
+    media = _one_candidate(tmp_path)
+    board = _FakeBoard()
+    monkeypatch.setattr(cli, "StatusBoard", lambda: board)
+    seen = []
+
+    def fake_preflight(path, store):
+        path.unlink()
+        return None
+
+    def fake_process(path, store, config):
+        seen.append(board.header_source())
+        record = Record(path=str(path), status=DONE, note="handled")
+        store.put(record)
+        return record
+
+    _stub_pipeline(monkeypatch, fake_process, fake_preflight)
+
+    assert main(["--root", str(media), "--state", str(tmp_path / "s.jsonl")]) == 0
+    assert seen[0].startswith("overall 0/1 files 0% 0/0 B 1 running ")
+
+
+def test_the_ticker_keeps_the_board_redrawing(monkeypatch, tmp_path):
+    media = _one_candidate(tmp_path)
+    board = _FakeBoard()
+    monkeypatch.setattr(cli, "StatusBoard", lambda: board)
+    monkeypatch.setattr(cli, "TICK_SECONDS", 0.01)
+
+    def fake_process(path, store, config):
+        time.sleep(0.15)
+        record = Record(path=str(path), status=DONE, note="handled")
+        store.put(record)
+        return record
+
+    _stub_pipeline(monkeypatch, fake_process)
+
+    assert main(["--root", str(media), "--state", str(tmp_path / "s.jsonl")]) == 0
+    assert board.refreshed > 0
+
+
+def test_no_ticker_runs_without_a_terminal(monkeypatch, tmp_path):
+    media = _one_candidate(tmp_path)
+    board = _FakeBoard(active=False)
+    monkeypatch.setattr(cli, "StatusBoard", lambda: board)
+    monkeypatch.setattr(cli, "TICK_SECONDS", 0.01)
+
+    def fake_process(path, store, config):
+        time.sleep(0.15)
+        record = Record(path=str(path), status=DONE, note="handled")
+        store.put(record)
+        return record
+
+    _stub_pipeline(monkeypatch, fake_process)
+
+    assert main(["--root", str(media), "--state", str(tmp_path / "s.jsonl")]) == 0
+    assert board.refreshed == 0
+
+
+def test_the_overall_line_is_logged_per_file_without_a_terminal(monkeypatch,
+                                                                caplog,
+                                                                tmp_path):
+    media = _one_candidate(tmp_path)
+    board = _FakeBoard(active=False)
+    monkeypatch.setattr(cli, "StatusBoard", lambda: board)
+    caplog.set_level(logging.INFO, logger="av1repack")
+
+    def fake_process(path, store, config):
+        record = Record(path=str(path), status=DONE, note="handled")
+        store.put(record)
+        return record
+
+    _stub_pipeline(monkeypatch, fake_process)
+
+    assert main(["--root", str(media), "--state", str(tmp_path / "s.jsonl")]) == 0
+    assert "overall 1/1 files 100% 6/6 B 0 running" in caplog.text
