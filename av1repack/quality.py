@@ -56,6 +56,7 @@ def _pool(values: list[float], frames: int) -> Score:
 def _run_chunks(ref, distorted_args, threads: int, reporter=None,
                 stage: str = "vmaf", detail: str = "") -> Score:
     step = chunk_frames(ref.width, ref.height)
+    chunks = (ref.frames + step - 1) // step
     scores: list[float] = []
     with tempfile.TemporaryDirectory() as td:
         index = 0
@@ -75,7 +76,7 @@ def _run_chunks(ref, distorted_args, threads: int, reporter=None,
                 covered = min((index + 1) * step, ref.frames) - index * step
                 on_progress = reporter.stage(
                     stage, total=covered / ref.fps,
-                    detail=f"{detail} chunk {index + 1}".strip())
+                    detail=f"{detail} chunk {index + 1}/{chunks}".strip())
             code, stderr = ffrun.run(
                 ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
                  *distorted_args(start, length), *_raw_input(ref, start, length),
