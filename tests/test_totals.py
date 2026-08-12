@@ -72,7 +72,7 @@ def test_there_is_no_estimate_until_the_first_file_finishes():
         "overall 0/1 files 0% 0/620 GB 1 running 0:03:12 elapsed")
 
 
-def test_a_zero_byte_total_reports_no_percentage_or_estimate():
+def test_a_zero_byte_total_reports_zero_percent_and_no_estimate():
     clock = _Clock()
     totals = Totals(clock=clock)
     totals.begin_selection(1)
