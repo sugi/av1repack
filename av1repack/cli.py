@@ -50,10 +50,10 @@ def _size(count: float) -> str:
 
 
 def _nonnegative_int(value: str) -> int:
-    batch = int(value)
-    if batch < 0:
+    number = int(value)
+    if number < 0:
         raise argparse.ArgumentTypeError("must be greater than or equal to 0")
-    return batch
+    return number
 
 
 def _positive_int(value: str) -> int:
@@ -90,7 +90,7 @@ def build_parser() -> argparse.ArgumentParser:
                         help="seconds in each quality sample segment")
     parser.add_argument("--threads", type=_positive_int, default=6,
                         help="VMAF worker threads")
-    parser.add_argument("--batch", type=_nonnegative_int, default=0,
+    parser.add_argument("--jobs", type=_nonnegative_int, default=0,
                         help="how many files run at once "
                              "(0 = every selected file at once)")
     parser.add_argument("--limit", type=_nonnegative_int, default=0,
@@ -232,11 +232,11 @@ def main(argv: list[str] | None = None) -> int:
         with _stopping_on_signal():
             selected = _select_workable(candidates, store, args.limit)
             log.info("%d file(s) to process", len(selected))
-            workers = args.batch or len(selected)
+            workers = args.jobs or len(selected)
             if workers > CONCURRENCY_WARNING:
                 log.warning("running %d file(s) at once: %d VMAF threads, and "
                             "work space and RAM scale with that count too; "
-                            "bound it with --batch",
+                            "bound it with --jobs",
                             workers, workers * args.threads)
             if selected:
                 pool = ThreadPoolExecutor(max_workers=workers)

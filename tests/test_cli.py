@@ -83,9 +83,9 @@ def test_parser_rejects_invalid_sampling_numbers(flag, value):
     assert error.value.code == 2
 
 
-def test_parser_rejects_negative_batch():
+def test_parser_rejects_negative_jobs():
     with pytest.raises(SystemExit) as error:
-        build_parser().parse_args(["--root", "/x", "--batch", "-1"])
+        build_parser().parse_args(["--root", "/x", "--jobs", "-1"])
 
     assert error.value.code == 2
 
@@ -178,7 +178,7 @@ def test_main_honours_the_limit(monkeypatch, tmp_path):
     assert sum(Store(state).summary().values()) == 2
 
 
-def test_an_already_av1_file_does_not_take_a_batch_slot(monkeypatch, av1_clip,
+def test_an_already_av1_file_does_not_take_a_job_slot(monkeypatch, av1_clip,
                                                           tmp_path):
     media = tmp_path / "media"
     media.mkdir()
@@ -202,7 +202,7 @@ def test_an_already_av1_file_does_not_take_a_batch_slot(monkeypatch, av1_clip,
     assert Store(state).get(str(media / "a.mkv")).note == "already av1"
 
 
-def test_an_unsupported_extension_does_not_take_a_batch_slot(monkeypatch,
+def test_an_unsupported_extension_does_not_take_a_job_slot(monkeypatch,
                                                                tmp_path):
     media = tmp_path / "media"
     media.mkdir()
@@ -226,7 +226,7 @@ def test_an_unsupported_extension_does_not_take_a_batch_slot(monkeypatch,
         str(media / "a.avi")).note
 
 
-def test_settled_files_are_recorded_before_the_batch_runs(monkeypatch, caplog,
+def test_settled_files_are_recorded_before_the_jobs_run(monkeypatch, caplog,
                                                            tmp_path):
     media = tmp_path / "media"
     media.mkdir()
@@ -256,7 +256,7 @@ def test_settled_files_are_recorded_before_the_batch_runs(monkeypatch, caplog,
     assert "c.mp4" not in caplog.text        # selection stops once b.mp4 fills it
 
 
-def test_main_runs_the_selected_batch_at_once(monkeypatch, tmp_path):
+def test_main_runs_the_selected_files_at_once(monkeypatch, tmp_path):
     media = tmp_path / "media"
     media.mkdir()
     for name in ("a.mp4", "b.mp4", "c.mp4", "d.mp4"):
@@ -532,7 +532,7 @@ def test_main_reports_an_interrupted_run(monkeypatch, caplog, tmp_path):
     assert Store(tmp_path / "s.jsonl").get(str(media / "a.mp4")) is None
 
 
-def test_main_drains_every_candidate_at_the_batch_width(monkeypatch, tmp_path):
+def test_main_drains_every_candidate_at_the_job_width(monkeypatch, tmp_path):
     media = tmp_path / "media"
     media.mkdir()
     for name in ("a.mp4", "b.mp4", "c.mp4", "d.mp4", "e.mp4"):
@@ -555,12 +555,12 @@ def test_main_drains_every_candidate_at_the_batch_width(monkeypatch, tmp_path):
     _stub_pipeline(monkeypatch, fake_process)
 
     assert main(["--root", str(media), "--state", str(state),
-                 "--batch", "2"]) == 0
+                 "--jobs", "2"]) == 0
     assert sum(Store(state).summary().values()) == 5
     assert peak <= 2
 
 
-def test_main_runs_the_batch_width_concurrently_while_draining(monkeypatch,
+def test_main_runs_the_job_width_concurrently_while_draining(monkeypatch,
                                                                 tmp_path):
     media = tmp_path / "media"
     media.mkdir()
@@ -580,11 +580,11 @@ def test_main_runs_the_batch_width_concurrently_while_draining(monkeypatch,
     _stub_pipeline(monkeypatch, fake_process)
 
     assert main(["--root", str(media), "--state", str(state),
-                 "--batch", "2"]) == 0
+                 "--jobs", "2"]) == 0
     assert sum(Store(state).summary().values()) == 6
 
 
-def test_batch_and_limit_compose(monkeypatch, tmp_path):
+def test_jobs_and_limit_compose(monkeypatch, tmp_path):
     media = tmp_path / "media"
     media.mkdir()
     for name in ("a.mp4", "b.mp4", "c.mp4", "d.mp4", "e.mp4"):
@@ -599,11 +599,11 @@ def test_batch_and_limit_compose(monkeypatch, tmp_path):
     _stub_pipeline(monkeypatch, fake_process)
 
     assert main(["--root", str(media), "--state", str(state),
-                 "--batch", "2", "--limit", "3"]) == 0
+                 "--jobs", "2", "--limit", "3"]) == 0
     assert sum(Store(state).summary().values()) == 3
 
 
-def test_the_concurrency_warning_fires_on_an_unbounded_batch(monkeypatch,
+def test_the_concurrency_warning_fires_on_unbounded_jobs(monkeypatch,
                                                               caplog,
                                                               tmp_path):
     media = tmp_path / "media"
@@ -642,7 +642,7 @@ def test_the_concurrency_warning_counts_workers_not_selected_files(monkeypatch,
     _stub_pipeline(monkeypatch, fake_process)
 
     assert main(["--root", str(media), "--state", str(state),
-                 "--batch", "4"]) == 0
+                 "--jobs", "4"]) == 0
     assert sum(Store(state).summary().values()) == 12
     assert "at once" not in caplog.text
 
