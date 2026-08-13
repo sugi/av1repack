@@ -5,6 +5,7 @@ import pytest
 from av1repack.ffprobe import probe
 from av1repack.progress import Reporter
 from av1repack.reference import Reference, build_reference, segment_starts
+from av1repack.toolchain import ffmpeg_command
 from tests.conftest import make_clip
 
 
@@ -68,7 +69,7 @@ def test_rotated_reference_uses_non_autorotated_coded_geometry(rotated_clip,
     expected = tmp_path / "expected.yuv"
     start, length = ref.intervals[0]
     subprocess.run(
-        ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+        [ffmpeg_command(), "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
          "-noautorotate", "-ss", str(start), "-t", str(length), "-i",
          str(rotated_clip), "-an", "-sn", "-dn",
          "-vf", f"fps={info.fps},format=yuv420p", "-f", "rawvideo",

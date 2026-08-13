@@ -3,4 +3,6 @@ __pycache__/
 .pytest_cache/
 work/
 state.jsonl
+vendor/
+.venv/
 .superpowers/worktrees/

@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import ffrun
+from .toolchain import ffmpeg_command
 
 CHUNK_BUDGET_BYTES = 2_000_000_000
 MIN_CHUNK_FRAMES = 24
@@ -78,7 +79,7 @@ def _run_chunks(ref, distorted_args, threads: int, reporter=None,
                     stage, total=covered / ref.fps,
                     detail=f"{detail} chunk {index + 1}/{chunks}".strip())
             code, stderr = ffrun.run(
-                ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+                [ffmpeg_command(), "-nostdin", "-hide_banner", "-loglevel", "error",
                  *distorted_args(start, length), *_raw_input(ref, start, length),
                  "-lavfi", graph, "-f", "null", "-"],
                 on_progress=on_progress)

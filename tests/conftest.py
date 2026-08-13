@@ -3,9 +3,28 @@ from pathlib import Path
 
 import pytest
 
+from av1repack import toolchain
+
+VENDOR = Path(__file__).resolve().parent.parent / "vendor" / "ffmpeg"
+
+
+@pytest.fixture(scope="session", autouse=True)
+def managed_ffmpeg():
+    """Run the suite against the build the tool itself would use.
+
+    Without this the fixtures need an ffmpeg on PATH, which the host this was
+    developed on does not have.
+    """
+    chain = toolchain.installed(VENDOR)
+    if chain is not None:
+        toolchain.use(chain)
+    yield
+    toolchain.use(None)
+
 
 def _run(args):
-    subprocess.run(args, check=True, capture_output=True)
+    subprocess.run([toolchain.ffmpeg_command(), *args[1:]], check=True,
+                   capture_output=True)
 
 
 def make_clip(dest: Path, size="320x240", fps=25, duration=2.0, codec="libx264",

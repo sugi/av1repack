@@ -12,6 +12,7 @@ from pathlib import Path
 
 from . import ffrun
 from .ffprobe import MediaInfo, video_bytes
+from .toolchain import ffmpeg_command
 
 HEAD_SKIP = 0.10
 TAIL_SKIP = 0.90
@@ -61,7 +62,7 @@ def build_reference(info: MediaInfo, dest: Path, count: int, seglen: float, *,
                         "reference", total=seglen,
                         detail=f"seg {index}/{len(starts)}")
                 code, stderr = ffrun.run(
-                    ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+                    [ffmpeg_command(), "-nostdin", "-hide_banner", "-loglevel", "error",
                      "-noautorotate", "-ss", str(start), "-t", str(seglen),
                      "-i", str(info.path),
                      "-an", "-sn", "-dn",

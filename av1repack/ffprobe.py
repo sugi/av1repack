@@ -9,6 +9,8 @@ from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from pathlib import Path
 
+from .toolchain import ffprobe_command
+
 
 class FfprobeError(RuntimeError):
     pass
@@ -33,7 +35,7 @@ class MediaInfo:
 
 
 def _ffprobe(args: list[str]) -> str:
-    proc = subprocess.run(["ffprobe", "-v", "error", *args],
+    proc = subprocess.run([ffprobe_command(), "-v", "error", *args],
                           capture_output=True, text=True)
     if proc.returncode != 0:
         raise FfprobeError(proc.stderr.strip() or f"ffprobe failed: {args}")

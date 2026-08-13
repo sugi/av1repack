@@ -2,6 +2,7 @@ import json
 import os
 import tarfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -213,3 +214,36 @@ def test_external_uses_the_ffprobe_beside_the_binary(tmp_path):
     (root / "bin" / "ffprobe").unlink()
     with pytest.raises(ToolchainError, match="ffprobe"):
         toolchain.external(root / "bin" / "ffmpeg")
+
+
+def test_every_caller_invokes_the_selected_binaries(tmp_path, monkeypatch,
+                                                    select):
+    from av1repack import encoder, ffprobe, ffrun, quality, reference
+    seen = []
+    monkeypatch.setattr(ffrun, "run",
+                        lambda args, **kw: (seen.append(args[0]), (0, ""))[1])
+    monkeypatch.setattr(
+        ffprobe.subprocess, "run",
+        lambda args, **kw: (seen.append(args[0]),
+                            SimpleNamespace(returncode=1, stdout="",
+                                            stderr="stub"))[1])
+
+    select(Toolchain(ffmpeg=tmp_path / "ff", ffprobe=tmp_path / "fp",
+                     version="v"))
+    info = SimpleNamespace(path=tmp_path / "clip.mp4", duration=1.0,
+                           width=320, height=240, fps=25.0, start_time=0.0,
+                           has_audio=False, rotation=0.0)
+    ref = SimpleNamespace(path=tmp_path / "ref.yuv", width=320, height=240,
+                          fps=25.0, frames=25)
+
+    with pytest.raises(Exception):
+        ffprobe.probe(tmp_path / "clip.mp4")
+    encoder.encode_full(info, crf=40, dest=tmp_path / "out.mp4", preset=6)
+    encoder.encode_sample(ref, crf=40, dest=tmp_path / "s.mkv", preset=6)
+    with pytest.raises(Exception):
+        reference.build_reference(info, tmp_path / "r.yuv", count=1, seglen=1.0)
+    with pytest.raises(RuntimeError):
+        quality.measure_ceiling(ref, threads=1)
+
+    assert set(seen) == {str(tmp_path / "ff"), str(tmp_path / "fp")}
+    assert seen.count(str(tmp_path / "ff")) == 4

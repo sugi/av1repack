@@ -8,6 +8,7 @@ from av1repack.progress import Reporter
 from av1repack.quality import (Score, chunk_frames, measure_ceiling, measure_raw,
                                normalize)
 from av1repack.reference import build_reference
+from av1repack.toolchain import ffmpeg_command
 from tests.conftest import make_clip
 
 
@@ -19,7 +20,7 @@ def ref(tmp_path):
 
 def _encode(ref, crf, dest):
     subprocess.run(
-        ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+        [ffmpeg_command(), "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
          "-f", "rawvideo", "-pixel_format", "yuv420p",
          "-video_size", f"{ref.width}x{ref.height}", "-framerate", str(ref.fps),
          "-i", str(ref.path), "-an", "-vf", "format=yuv420p10le",

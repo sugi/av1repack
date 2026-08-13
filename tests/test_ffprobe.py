@@ -7,12 +7,13 @@ import pytest
 import av1repack.ffprobe as ffprobe
 from av1repack.ffprobe import (FfprobeError, MediaInfo, is_unambiguous_av1,
                                probe, video_bytes)
+from av1repack.toolchain import ffprobe_command
 from tests.conftest import make_clip
 
 
 def _named_probe(path, entries):
     return json.loads(subprocess.run(
-        ["ffprobe", "-v", "error", "-select_streams", "v:0",
+        [ffprobe_command(), "-v", "error", "-select_streams", "v:0",
          "-show_entries", entries, "-of", "json", str(path)],
         check=True, capture_output=True, text=True).stdout)
 

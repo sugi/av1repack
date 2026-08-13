@@ -4,6 +4,7 @@ import subprocess
 import pytest
 
 import av1repack.ffrun as ffrun
+from av1repack.toolchain import ffmpeg_command
 from tests.conftest import make_clip
 
 
@@ -28,7 +29,7 @@ def _fake_popen(returncode=0, log_text=b"", seen=None):
 
 
 def _encode_args(src, dest):
-    return ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+    return [ffmpeg_command(), "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
             "-i", str(src), "-c:v", "libsvtav1", "-preset", "12", "-crf", "50",
             "-f", "matroska", str(dest)]
 
@@ -60,7 +61,7 @@ def test_run_strips_padding_from_progress_values(tmp_path):
 
 def test_run_keeps_failure_text_when_progress_is_requested(tmp_path):
     code, stderr = ffrun.run(
-        ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+        [ffmpeg_command(), "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
          "-i", str(tmp_path / "missing.mp4"), "-f", "matroska",
          str(tmp_path / "out.mkv")],
         on_progress=lambda fields: None)
@@ -75,7 +76,7 @@ def test_run_writes_stdout_where_the_caller_asks(tmp_path):
 
     with open(dest, "wb") as out:
         code, _ = ffrun.run(
-            ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+            [ffmpeg_command(), "-nostdin", "-hide_banner", "-loglevel", "error",
              "-i", str(src), "-an", "-sn", "-dn",
              "-vf", "fps=25,format=yuv420p", "-f", "rawvideo",
              "-pix_fmt", "yuv420p", "-"],

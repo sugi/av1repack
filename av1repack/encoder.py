@@ -12,6 +12,7 @@ from pathlib import Path
 
 from . import ffrun
 from .ffprobe import MediaInfo
+from .toolchain import ffmpeg_command
 
 FOURK_PIXELS = 3840 * 2000
 OUTPUT_FORMATS = {
@@ -55,7 +56,7 @@ def encode_sample(ref, crf: int, dest: Path, preset: int, *,
     if reporter is not None:
         on_progress = reporter.stage("sample", total=ref.frames / ref.fps,
                                      detail=f"crf={crf}")
-    _run(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+    _run([ffmpeg_command(), "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
           "-f", "rawvideo", "-pixel_format", "yuv420p",
           "-video_size", f"{ref.width}x{ref.height}", "-framerate", str(ref.fps),
           "-i", str(ref.path), "-an",
@@ -65,12 +66,32 @@ def encode_sample(ref, crf: int, dest: Path, preset: int, *,
     return dest
 
 
+def _restore_rotation(rotation: float, dest: Path, output_format: str) -> None:
+    """Put the display matrix back, which a transcode no longer carries.
+
+    ffmpeg 8 keeps rotation on frames only: nothing reaches the output stream
+    unless the packets are copied, and `-metadata rotate=` is ignored. Letting
+    ffmpeg autorotate instead would change the coded geometry that the
+    reference clip and the VMAF pass were built from.
+    """
+    remuxed = dest.with_name(dest.name + ".rot")
+    try:
+        _run([ffmpeg_command(), "-nostdin", "-hide_banner", "-loglevel",
+              "error", "-y", "-display_rotation:v:0", str(rotation),
+              "-i", str(dest), "-map", "0", "-c", "copy",
+              "-f", output_format, str(remuxed)], "rotation remux")
+    except BaseException:
+        remuxed.unlink(missing_ok=True)
+        raise
+    remuxed.replace(dest)
+
+
 def encode_full(info: MediaInfo, crf: int, dest: Path, preset: int,
                 audio_bitrate: str = "128k", *, reporter=None) -> Path:
     dest = Path(dest)
     output_format = output_format_for(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    args = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+    args = [ffmpeg_command(), "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
             "-noautorotate", "-i", str(info.path), "-map", "0:v:0",
             "-vf", "format=yuv420p10le",
             "-c:v", "libsvtav1", "-preset", str(preset), "-crf", str(crf), "-g", "300"]
@@ -84,4 +105,6 @@ def encode_full(info: MediaInfo, crf: int, dest: Path, preset: int,
         on_progress = reporter.stage("encode", total=info.duration,
                                      detail=f"crf={crf}")
     _run(args, f"full encode crf={crf}", on_progress)
+    if info.rotation:
+        _restore_rotation(info.rotation, dest, output_format)
     return dest

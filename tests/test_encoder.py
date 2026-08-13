@@ -9,6 +9,7 @@ from av1repack.encoder import EncodeError, encode_full, encode_sample, preset_fo
 from av1repack.ffprobe import probe
 from av1repack.progress import Reporter
 from av1repack.reference import build_reference
+from av1repack.toolchain import ffmpeg_command, ffprobe_command
 from tests.conftest import make_clip
 
 
@@ -48,7 +49,8 @@ def test_sample_encode_command_keeps_fixed_measured_settings(monkeypatch,
     encode_sample(ref, crf=37, dest=tmp_path / "sample.mkv", preset=4)
 
     assert calls == [([
-        "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+        ffmpeg_command(), "-nostdin", "-hide_banner", "-loglevel",
+        "error", "-y",
         "-f", "rawvideo", "-pixel_format", "yuv420p",
         "-video_size", "320x240", "-framerate", "25.0",
         "-i", str(ref.path), "-an", "-vf", "format=yuv420p10le",
@@ -68,7 +70,7 @@ def test_encode_full_preserves_geometry_and_converts_audio(tmp_path):
     assert got.sar == info.sar
     assert got.has_audio is True
     streams = json.loads(subprocess.run(
-        ["ffprobe", "-v", "error", "-show_entries",
+        [ffprobe_command(), "-v", "error", "-show_entries",
          "stream=codec_type,codec_name,pix_fmt", "-of", "json", str(out)],
         check=True, capture_output=True, text=True).stdout)["streams"]
     video = next(stream for stream in streams if stream["codec_type"] == "video")
@@ -81,7 +83,7 @@ def test_encode_full_writes_an_mp4_container(tmp_path):
     src = make_clip(tmp_path / "src.mp4", duration=2.0, audio=True)
     out = encode_full(probe(src), crf=45, dest=tmp_path / "full.mp4", preset=10)
     format_name = subprocess.run(
-        ["ffprobe", "-v", "error", "-show_entries", "format=format_name",
+        [ffprobe_command(), "-v", "error", "-show_entries", "format=format_name",
          "-of", "default=nw=1:nk=1", str(out)],
         check=True, capture_output=True, text=True).stdout.strip()
 
@@ -127,7 +129,8 @@ def test_full_encode_command_keeps_fixed_settings_without_scale_or_retime(
                 preset=4)
 
     assert calls == [([
-        "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+        ffmpeg_command(), "-nostdin", "-hide_banner", "-loglevel",
+        "error", "-y",
         "-noautorotate", "-i", str(clip_with_audio), "-map", "0:v:0",
         "-vf", "format=yuv420p10le", "-c:v", "libsvtav1",
         "-preset", "4", "-crf", "37", "-g", "300",
@@ -138,7 +141,8 @@ def test_full_encode_command_keeps_fixed_settings_without_scale_or_retime(
 
 def test_full_encode_command_keeps_silent_branch_fixed(monkeypatch, tmp_path):
     calls = []
-    info = SimpleNamespace(path=tmp_path / "silent.mp4", has_audio=False)
+    info = SimpleNamespace(path=tmp_path / "silent.mp4", has_audio=False,
+                           rotation=0.0)
     monkeypatch.setattr(
         encoder, "_run",
         lambda args, what, on_progress=None: calls.append((args, what)))
@@ -146,7 +150,8 @@ def test_full_encode_command_keeps_silent_branch_fixed(monkeypatch, tmp_path):
     encode_full(info, crf=37, dest=tmp_path / "silent.mkv", preset=4)
 
     assert calls == [([
-        "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+        ffmpeg_command(), "-nostdin", "-hide_banner", "-loglevel",
+        "error", "-y",
         "-noautorotate", "-i", str(info.path), "-map", "0:v:0",
         "-vf", "format=yuv420p10le", "-c:v", "libsvtav1",
         "-preset", "4", "-crf", "37", "-g", "300", "-an",
