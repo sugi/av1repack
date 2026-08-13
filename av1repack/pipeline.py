@@ -45,6 +45,7 @@ class Config:
     workdir: Path
     retire_dir: Path | None      # None overwrites the original in place
     threads: int = 6
+    lp: int = 3
     dry_run: bool = False
     preset_override: int | None = None
     # Set only when a live display owns the terminal; otherwise progress is
@@ -162,7 +163,7 @@ def _process_file(path: Path, key: str, config: Config) -> Record:
                               count=config.segments, seglen=config.seglen,
                               reporter=reporter)
         result = find_crf(ref, config.floor_mean, config.floor_p5, preset,
-                          workdir=work, threads=config.threads,
+                          workdir=work, threads=config.threads, lp=config.lp,
                           reporter=reporter)
 
         if result.crf is None:
@@ -191,7 +192,7 @@ def _process_file(path: Path, key: str, config: Config) -> Record:
 
         ref.path.unlink(missing_ok=True)      # freed before the full encode
         encoded = encode_full(info, result.crf, work / f"full{path.suffix}",
-                              preset, reporter=reporter)
+                              preset, lp=config.lp, reporter=reporter)
         _check_duration(info, encoded)
         # The sample gate compared video bytes; this one compares whole files,
         # because what is being decided here is actual disk reclaimed.

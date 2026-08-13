@@ -60,11 +60,11 @@ def _stub_success(monkeypatch, source, *, source_bytes=40, sample_size=20,
                          intervals=[(0.4, 1.0)])
 
     def fake_find_crf(ref, floor_mean, floor_p5, preset, workdir, threads,
-                      reporter=None):
+                      lp, reporter=None):
         calls["search"] += 1
         return result
 
-    def fake_encode_full(got_info, crf, dest, preset, reporter=None):
+    def fake_encode_full(got_info, crf, dest, preset, lp=3, reporter=None):
         assert got_info == info
         calls["encode"] += 1
         dest.write_bytes(b"e" * output_bytes)
@@ -474,12 +474,12 @@ def test_every_stage_receives_a_reporter_named_after_the_file(monkeypatch,
                          source_bytes=40, intervals=[(0.4, 1.0)])
 
     def fake_search(ref, floor_mean, floor_p5, preset, workdir, threads,
-                    reporter=None):
+                    lp, reporter=None):
         seen["search"] = reporter
         return SearchResult(crf=30, size=20, score=score, probes=1,
                             ceiling=score, history=[])
 
-    def fake_encode(got_info, crf, dest, preset, reporter=None):
+    def fake_encode(got_info, crf, dest, preset, lp=3, reporter=None):
         seen["encode"] = reporter
         dest.write_bytes(b"e" * 50)
         return dest
@@ -827,11 +827,11 @@ def test_same_named_sources_retire_side_by_side(monkeypatch, tmp_path):
                          source_bytes=40, intervals=[(0.4, 1.0)])
 
     def fake_search(ref, floor_mean, floor_p5, preset, workdir, threads,
-                    reporter=None):
+                    lp, reporter=None):
         return SearchResult(crf=30, size=20, score=score, probes=1,
                             ceiling=score, history=[])
 
-    def fake_encode(info, crf, dest, preset, reporter=None):
+    def fake_encode(info, crf, dest, preset, lp=3, reporter=None):
         dest.write_bytes(b"enc")
         return dest
 

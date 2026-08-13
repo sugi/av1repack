@@ -55,8 +55,26 @@ def test_sample_encode_command_keeps_fixed_measured_settings(monkeypatch,
         "-video_size", "320x240", "-framerate", "25.0",
         "-i", str(ref.path), "-an", "-vf", "format=yuv420p10le",
         "-c:v", "libsvtav1", "-preset", "4", "-crf", "37",
-        "-g", "300", str(tmp_path / "sample.mkv"),
+        "-g", "300", "-svtav1-params", "lp=3", str(tmp_path / "sample.mkv"),
     ], "sample encode crf=37")]
+
+
+def test_lp_reaches_both_encode_commands(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(
+        encoder, "_run",
+        lambda args, what, on_progress=None: calls.append(args))
+    ref = SimpleNamespace(path=tmp_path / "ref.yuv", width=320, height=240,
+                          fps=25.0)
+    info = SimpleNamespace(path=tmp_path / "in.mp4", duration=1.0,
+                           has_audio=False, rotation=0.0)
+
+    encode_sample(ref, crf=37, dest=tmp_path / "s.mkv", preset=4, lp=5)
+    encode_full(info, crf=37, dest=tmp_path / "f.mp4", preset=4, lp=5)
+
+    assert len(calls) == 2
+    for args in calls:
+        assert args[args.index("-svtav1-params") + 1] == "lp=5"
 
 
 def test_encode_full_preserves_geometry_and_converts_audio(tmp_path):
@@ -134,6 +152,7 @@ def test_full_encode_command_keeps_fixed_settings_without_scale_or_retime(
         "-noautorotate", "-i", str(clip_with_audio), "-map", "0:v:0",
         "-vf", "format=yuv420p10le", "-c:v", "libsvtav1",
         "-preset", "4", "-crf", "37", "-g", "300",
+        "-svtav1-params", "lp=3",
         "-map", "0:a:0", "-c:a", "libopus", "-b:a", "128k",
         "-sn", "-dn", "-f", "matroska", str(tmp_path / "out.mkv"),
     ], "full encode crf=37")]
@@ -154,7 +173,8 @@ def test_full_encode_command_keeps_silent_branch_fixed(monkeypatch, tmp_path):
         "error", "-y",
         "-noautorotate", "-i", str(info.path), "-map", "0:v:0",
         "-vf", "format=yuv420p10le", "-c:v", "libsvtav1",
-        "-preset", "4", "-crf", "37", "-g", "300", "-an",
+        "-preset", "4", "-crf", "37", "-g", "300",
+        "-svtav1-params", "lp=3", "-an",
         "-sn", "-dn", "-f", "matroska", str(tmp_path / "silent.mkv"),
     ], "full encode crf=37")]
 

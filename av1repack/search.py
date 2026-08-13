@@ -33,7 +33,7 @@ class SearchResult:
 
 def find_crf(ref, floor_mean: float, floor_p5: float, preset: int,
              workdir: Path, lo: int = 10, hi: int = 55,
-             threads: int = 6, *, reporter=None) -> SearchResult:
+             threads: int = 6, lp: int = 3, *, reporter=None) -> SearchResult:
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
     ceiling = measure_ceiling(ref, threads=threads, reporter=reporter)
@@ -44,7 +44,8 @@ def find_crf(ref, floor_mean: float, floor_p5: float, preset: int,
         crf = (lo + hi) // 2
         candidate = workdir / f"probe_{crf}.mkv"
         try:
-            encode_sample(ref, crf, candidate, preset, reporter=reporter)
+            encode_sample(ref, crf, candidate, preset, lp=lp,
+                          reporter=reporter)
             score = normalize(measure_raw(candidate, ref, threads=threads,
                                           reporter=reporter,
                                           detail=f"crf={crf}"), ceiling)

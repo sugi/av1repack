@@ -57,7 +57,7 @@ def test_partial_candidate_is_removed_after_encode_failure(monkeypatch, tmp_path
     monkeypatch.setattr(search, "measure_ceiling",
                         lambda ref, threads, reporter=None: Score(100.0, 100.0, 1))
 
-    def fail_encode(ref, crf, dest, preset, reporter=None):
+    def fail_encode(ref, crf, dest, preset, lp=3, reporter=None):
         dest.write_bytes(b"partial encode")
         raise RuntimeError("encode failed")
 
@@ -74,7 +74,7 @@ def test_candidate_is_removed_after_measurement_failure(monkeypatch, tmp_path):
     monkeypatch.setattr(search, "measure_ceiling",
                         lambda ref, threads, reporter=None: Score(100.0, 100.0, 1))
 
-    def encode(ref, crf, dest, preset, reporter=None):
+    def encode(ref, crf, dest, preset, lp=3, reporter=None):
         dest.write_bytes(b"complete candidate")
         return dest
 
@@ -91,7 +91,7 @@ def test_candidate_is_removed_after_measurement_failure(monkeypatch, tmp_path):
 
 
 def _stub_external_operations(monkeypatch, scores):
-    def encode(ref, crf, dest, preset, reporter=None):
+    def encode(ref, crf, dest, preset, lp=3, reporter=None):
         dest.write_bytes(f"probe {crf}".encode())
         return dest
 
@@ -109,7 +109,7 @@ def test_search_names_the_trial_crf_in_progress_detail(monkeypatch, tmp_path):
     monkeypatch.setattr(search, "measure_ceiling",
                         lambda ref, threads, reporter=None: Score(100.0, 100.0, 1))
 
-    def encode(ref, crf, dest, preset, reporter=None):
+    def encode(ref, crf, dest, preset, lp=3, reporter=None):
         dest.write_bytes(b"probe")
         return dest
 
@@ -161,3 +161,24 @@ def test_rejects_a_candidate_when_only_its_p5_misses_the_floor(monkeypatch, tmp_
     result = find_crf(object(), 90.0, 90.0, 10, tmp_path / "w", lo=10, hi=11)
 
     assert result.crf is None
+
+
+def test_find_crf_hands_its_lp_to_every_sample(monkeypatch, ref, tmp_path):
+    seen = []
+
+    def fake_sample(reference, crf, dest, preset, *, lp, reporter=None):
+        seen.append(lp)
+        dest.write_bytes(b"x" * 1000)
+        return dest
+
+    monkeypatch.setattr(search, "encode_sample", fake_sample)
+    monkeypatch.setattr(search, "measure_ceiling",
+                        lambda reference, threads=6, reporter=None:
+                        Score(mean=100.0, p5=100.0, frames=1))
+    monkeypatch.setattr(search, "measure_raw",
+                        lambda distorted, reference, threads=6, reporter=None,
+                        detail="": Score(mean=95.0, p5=91.0, frames=1))
+
+    find_crf(ref, 94.0, 90.0, preset=6, workdir=tmp_path / "w", lp=7)
+
+    assert seen and set(seen) == {7}

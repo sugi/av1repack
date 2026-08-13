@@ -48,7 +48,7 @@ def _run(args: list[str], what: str, on_progress=None) -> None:
         raise EncodeError(f"{what}: {stderr}")
 
 
-def encode_sample(ref, crf: int, dest: Path, preset: int, *,
+def encode_sample(ref, crf: int, dest: Path, preset: int, *, lp: int = 3,
                   reporter=None) -> Path:
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -62,7 +62,8 @@ def encode_sample(ref, crf: int, dest: Path, preset: int, *,
           "-i", str(ref.path), "-an",
           "-vf", "format=yuv420p10le",
           "-c:v", "libsvtav1", "-preset", str(preset), "-crf", str(crf),
-          "-g", "300", str(dest)], f"sample encode crf={crf}", on_progress)
+          "-g", "300", "-svtav1-params", f"lp={lp}", str(dest)],
+         f"sample encode crf={crf}", on_progress)
     return dest
 
 
@@ -87,14 +88,16 @@ def _restore_rotation(rotation: float, dest: Path, output_format: str) -> None:
 
 
 def encode_full(info: MediaInfo, crf: int, dest: Path, preset: int,
-                audio_bitrate: str = "128k", *, reporter=None) -> Path:
+                audio_bitrate: str = "128k", *, lp: int = 3,
+                reporter=None) -> Path:
     dest = Path(dest)
     output_format = output_format_for(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     args = [ffmpeg_command(), "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
             "-noautorotate", "-i", str(info.path), "-map", "0:v:0",
             "-vf", "format=yuv420p10le",
-            "-c:v", "libsvtav1", "-preset", str(preset), "-crf", str(crf), "-g", "300"]
+            "-c:v", "libsvtav1", "-preset", str(preset), "-crf", str(crf),
+            "-g", "300", "-svtav1-params", f"lp={lp}"]
     if info.has_audio:
         args += ["-map", "0:a:0", "-c:a", "libopus", "-b:a", audio_bitrate]
     else:
