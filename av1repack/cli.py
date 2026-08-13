@@ -12,17 +12,22 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from pathlib import Path
 
+from . import toolchain
 from .board import StatusBoard
 from .ffrun import Interrupted, stopping
 from .humanize import size_text
 from .pipeline import Config, is_dry_run_record, preflight, process
 from .state import DONE, ERROR, Record, Store
+from .toolchain import ToolchainError
 from .totals import Totals
 
 VIDEO_SUFFIXES = {".mp4", ".m4v", ".mkv", ".ts", ".flv", ".webm", ".avi",
                   ".wmv", ".mov"}
 CONCURRENCY_WARNING = 8
 TICK_SECONDS = 1.0
+# The build belongs to the checkout, not to the directory a run is started
+# from: state and work are per-run, a 278 MB pair of binaries is not.
+DEFAULT_FFMPEG_DIR = Path(__file__).resolve().parent.parent / "vendor" / "ffmpeg"
 
 log = logging.getLogger("av1repack")
 
@@ -73,6 +78,15 @@ def _positive_float(value: str) -> float:
     return number
 
 
+def default_jobs() -> int:
+    """A quarter of what this process may actually use.
+
+    sched_getaffinity rather than cpu_count: a run under taskset or in a cgroup
+    then takes a quarter of its own share instead of a quarter of the machine.
+    """
+    return max(1, len(os.sched_getaffinity(0)) // 4)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="av1repack",
@@ -93,12 +107,25 @@ def build_parser() -> argparse.ArgumentParser:
                         help="seconds in each quality sample segment")
     parser.add_argument("--threads", type=_positive_int, default=6,
                         help="VMAF worker threads")
-    parser.add_argument("--jobs", type=_nonnegative_int, default=1,
+    parser.add_argument("--jobs", type=_nonnegative_int, default=default_jobs(),
                         help="how many files run at once "
                              "(0 = every selected file at once)")
+    parser.add_argument("--lp", type=_nonnegative_int, default=3,
+                        help="SVT-AV1 threads per encode, sample encodes "
+                             "included (0 = let SVT-AV1 decide)")
     parser.add_argument("--limit", type=_nonnegative_int, default=0,
                         help="stop after this many files that need work "
                              "(0 = every candidate)")
+    # SUPPRESS, not None: leaving the attribute absent is what separates "not
+    # given" from "given", which --ffmpeg has to be able to tell.
+    parser.add_argument("--ffmpeg-dir", type=Path, default=argparse.SUPPRESS,
+                        help=f"where the managed ffmpeg build lives "
+                             f"(default: {DEFAULT_FFMPEG_DIR})")
+    parser.add_argument("--update-ffmpeg", action="store_true",
+                        help="fetch the latest build even if one is installed")
+    parser.add_argument("--ffmpeg", type=Path, default=None,
+                        help="use this ffmpeg, and the ffprobe beside it, "
+                             "instead of a managed build")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--verbose", action="store_true")
     return parser
@@ -236,6 +263,23 @@ def main(argv: list[str] | None = None) -> int:
         log.error("%s", exc)
         return 2
 
+    ffmpeg_dir = getattr(args, "ffmpeg_dir", None)
+    try:
+        if args.ffmpeg is not None:
+            if args.update_ffmpeg or ffmpeg_dir is not None:
+                log.error("--ffmpeg does not combine with --update-ffmpeg or "
+                          "--ffmpeg-dir")
+                return 2
+            chain = toolchain.external(args.ffmpeg)
+        else:
+            chain = toolchain.ensure(ffmpeg_dir or DEFAULT_FFMPEG_DIR,
+                                     update=args.update_ffmpeg)
+    except ToolchainError as exc:
+        log.error("%s", exc)
+        return 2
+    toolchain.use(chain)
+    log.info("%s (%s)", chain.version, chain.ffmpeg)
+
     if args.retire is None:
         log.warning("no --retire: each replaced original is overwritten and "
                     "cannot be recovered")
@@ -248,7 +292,7 @@ def main(argv: list[str] | None = None) -> int:
     config = Config(floor_mean=94.0, floor_p5=90.0,
                     max_percent=80.0, segments=args.segments,
                     seglen=args.seglen, workdir=args.workdir,
-                    retire_dir=args.retire, threads=args.threads,
+                    retire_dir=args.retire, threads=args.threads, lp=args.lp,
                     dry_run=args.dry_run, preset_override=None,
                     progress_sink=board.update if board.active else None)
 

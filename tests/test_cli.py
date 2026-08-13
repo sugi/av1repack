@@ -2,6 +2,7 @@ import logging
 import signal
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -9,7 +10,19 @@ import av1repack.cli as cli
 from av1repack.cli import build_parser, find_candidates, main
 from av1repack.ffrun import Interrupted, stopping
 from av1repack.state import DONE, ERROR, SIZE_FAIL, SKIPPED, Record, Store
+from av1repack.toolchain import Toolchain, ToolchainError
 from tests.conftest import make_clip
+
+
+@pytest.fixture(autouse=True)
+def managed_build(monkeypatch):
+    """Every run resolves a build; none of these tests may fetch one."""
+    chain = cli.toolchain.active()
+    if chain is None:
+        chain = Toolchain(ffmpeg=Path("ffmpeg"), ffprobe=Path("ffprobe"),
+                          version="ffmpeg version test stub")
+    monkeypatch.setattr(cli.toolchain, "ensure",
+                        lambda root, update=False: chain)
 
 
 def _stub_pipeline(monkeypatch, fake_process, fake_preflight=None):
@@ -102,8 +115,73 @@ def test_limit_defaults_to_draining_everything():
     assert build_parser().parse_args(["--root", "/x"]).limit == 0
 
 
-def test_jobs_defaults_to_one_file_at_a_time():
+def test_jobs_defaults_to_a_quarter_of_the_processors(monkeypatch):
+    monkeypatch.setattr(cli.os, "sched_getaffinity", lambda pid: set(range(24)))
+    assert build_parser().parse_args(["--root", "/x"]).jobs == 6
+
+    monkeypatch.setattr(cli.os, "sched_getaffinity", lambda pid: set(range(3)))
     assert build_parser().parse_args(["--root", "/x"]).jobs == 1
+
+
+def test_lp_defaults_to_three():
+    assert build_parser().parse_args(["--root", "/x"]).lp == 3
+
+
+def test_lp_reaches_the_worker_config(monkeypatch, tmp_path):
+    media = tmp_path / "media"
+    media.mkdir()
+    (media / "a.mp4").write_bytes(b"source")
+    seen = {}
+
+    def fake_process(path, store, config):
+        seen["lp"] = config.lp
+        record = Record(path=str(path), status=DONE, note="handled")
+        store.put(record)
+        return record
+
+    _stub_pipeline(monkeypatch, fake_process)
+
+    main(["--root", str(media), "--state", str(tmp_path / "s.jsonl"),
+          "--workdir", str(tmp_path / "w"), "--lp", "5"])
+
+    assert seen["lp"] == 5
+
+
+def test_ffmpeg_flags_that_contradict_each_other_are_rejected(tmp_path, caplog):
+    with caplog.at_level(logging.ERROR):
+        assert main(["--root", str(tmp_path), "--ffmpeg", "/bin/true",
+                     "--update-ffmpeg"]) == 2
+        assert main(["--root", str(tmp_path), "--ffmpeg", "/bin/true",
+                     "--ffmpeg-dir", str(tmp_path / "v")]) == 2
+    assert "--ffmpeg" in caplog.text
+
+
+def test_an_unusable_ffmpeg_stops_the_run(monkeypatch, caplog, tmp_path):
+    def refuse(root, update=False):
+        raise ToolchainError("could not fetch ffmpeg: connection reset")
+
+    monkeypatch.setattr(cli.toolchain, "ensure", refuse)
+
+    with caplog.at_level(logging.ERROR):
+        assert main(["--root", str(tmp_path)]) == 2
+    assert "could not fetch ffmpeg" in caplog.text
+
+
+def test_an_explicit_ffmpeg_is_taken_as_given(monkeypatch, tmp_path):
+    asked = []
+    chain = Toolchain(ffmpeg=tmp_path / "ff", ffprobe=tmp_path / "fp",
+                      version="ffmpeg version stub")
+    monkeypatch.setattr(cli.toolchain, "external",
+                        lambda path: asked.append(path) or chain)
+    monkeypatch.setattr(cli.toolchain, "ensure",
+                        lambda root, update=False: pytest.fail(
+                            "an explicit --ffmpeg was still managed"))
+    monkeypatch.setattr(cli.toolchain, "use", lambda selected: None)
+
+    assert main(["--root", str(tmp_path), "--state", str(tmp_path / "s.jsonl"),
+                 "--workdir", str(tmp_path / "w")] +
+                ["--ffmpeg", str(tmp_path / "ff")]) == 0
+    assert asked == [tmp_path / "ff"]
 
 
 def test_main_exits_zero_for_a_vfr_av1_only_candidate(av1_vfr_clip,
