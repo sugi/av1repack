@@ -1,0 +1,70 @@
+name: ci
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - run: pip install -e '.[test]'
+
+      # The suite encodes real video: nearly every test shells out to ffmpeg for
+      # libx264, libsvtav1, libvmaf, ffv1 and aac. Ubuntu's package is not a
+      # dependable source of all five, so CI runs against the same managed build
+      # the tool fetches for itself, which also exercises toolchain.py for real.
+      # See docs/adr/0016-only-a-managed-ffmpeg-build.md.
+      - name: Cache the managed ffmpeg
+        id: ffmpeg
+        uses: actions/cache@v4
+        with:
+          path: vendor/ffmpeg
+          key: ffmpeg-${{ runner.os }}-v1
+
+      # The release API is queried without credentials and shared runners do hit
+      # its rate limit, so one failure here is not a real one.
+      - name: Fetch the managed ffmpeg
+        if: steps.ffmpeg.outputs.cache-hit != 'true'
+        run: |
+          for attempt in 1 2 3; do
+            if python -c "from pathlib import Path; from av1repack import toolchain; print(toolchain.ensure(Path('vendor/ffmpeg')).version)"; then
+              exit 0
+            fi
+            echo "attempt ${attempt} failed, retrying in $((attempt * 30))s" >&2
+            sleep $((attempt * 30))
+          done
+          exit 1
+
+      - run: python -m pytest -q
+
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - run: pip install build
+      - run: python -m build
+
+      - name: The wheel installs and the entry point runs
+        run: |
+          pip install dist/*.whl
+          av1repack --help
