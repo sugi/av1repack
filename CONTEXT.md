@@ -108,8 +108,10 @@ _Avoid_: threads — `--threads` is VMAF's, and they are different knobs
 
 **Stage**:
 One named phase of a single file's progress: `reference`, `vmaf-ceiling`,
-`sample`, `vmaf`, `encode`. It is what the per-file progress row reports.
-_Avoid_: step, phase, state
+`sample`, `vmaf`, `encode`. It is what the per-file progress row reports, and
+the only sense of the word users see.
+_Avoid_: step, phase, state. Unrelated to *staging* under writeback below —
+that is a step in moving bytes, not a phase of progress.
 
 ### Finishing a file
 
@@ -122,10 +124,17 @@ To move the source aside into `--retire` rather than deleting it. Without
 `--retire` there is no retirement and the source is overwritten.
 _Avoid_: archive, backup, quarantine, trash
 
+**Staging**:
+Moving the finished encode out of `--workdir` to `<destination>.tmp`, beside
+where it will land. This is where the bytes cross filesystems, so that what
+remains is a rename. `toolchain.py` uses the same word for the same pattern
+when it swaps in an ffmpeg build.
+_Avoid_: temp copy, buffering, parking
+
 **Placement**:
-The final rename that puts the staged encode at the source pathname. Atomic,
-because it happens within one directory.
-_Avoid_: stage — that word is taken by the progress sense above
+The final rename of the staged file onto the source pathname. Atomic, because
+it happens within one directory.
+_Avoid_: swap, install, commit, move
 
 **Record**:
 One line of the state file: the outcome for one path, keyed by the source
