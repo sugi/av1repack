@@ -1,8 +1,17 @@
 __pycache__/
 *.pyc
 .pytest_cache/
-work/
-state.jsonl
-vendor/
 .venv/
-.superpowers/worktrees/
+build/
+dist/
+*.egg-info/
+
+# Managed ffmpeg build: 278 MB of binaries this tool downloads for itself.
+vendor/
+
+# Per-run data, which carries the pathnames of the media being processed.
+state*.jsonl
+work/
+*.tmp
+
+.superpowers/

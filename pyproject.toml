@@ -1,0 +1,40 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "av1repack"
+version = "0.1.0"
+description = "Re-encode a video library to AV1 without losing quality, deciding per file whether the result is worth keeping"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.13"
+authors = [{ name = "Tatsuki Sugiura", email = "sugi@nemui.org" }]
+keywords = ["av1", "svt-av1", "ffmpeg", "vmaf", "transcode", "video"]
+classifiers = [
+    "Environment :: Console",
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Topic :: Multimedia :: Video :: Conversion",
+]
+# No runtime dependencies. ffmpeg and ffprobe are fetched and managed by the
+# tool itself; see docs/adr/0016-only-a-managed-ffmpeg-build.md.
+dependencies = []
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[project.urls]
+Homepage = "https://github.com/sugi/av1repack"
+Documentation = "https://github.com/sugi/av1repack/tree/main/docs"
+
+[project.scripts]
+av1repack = "av1repack.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["av1repack"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

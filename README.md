@@ -2,7 +2,8 @@
 
 非 AV1 の動画を、画質を落とさずに SVT-AV1 へ再エンコードする。
 
-設計と実測の根拠は `design.md`、bpp による事前選別を棄却した検証は `bpp-report.md`。
+なぜこう動くのかは [`docs/adr/`](docs/adr/)、その根拠になった実測は
+[`docs/measurements/`](docs/measurements/)、用語は [`CONTEXT.md`](CONTEXT.md)。
 
 ## 使い方
 
@@ -87,8 +88,9 @@ BtbN が新しいリリース系列を出せば、その時点で自動的にそ
 符号化したのかログから追えなくなるので、走らずに終了コード 2 で止まる。
 
 自前で持つ理由はエンコーダの版にある。Debian trixie の SVT-AV1 は 2.3.0 だが、このビルドは
-4.1.0 で、同じ画質までの所要時間が違う。libvmaf は 3.2.0 で、`design.md` が天井を実測したのと
-同じ版なので、正規化の前提は変わらない。なお `design.md` の preset 6/4 の実測値は SVT-AV1 2.3.0
+4.1.0 で、同じ画質までの所要時間が違う。libvmaf は 3.2.0 で、
+[`docs/measurements/vmaf-ceiling.md`](docs/measurements/vmaf-ceiling.md) が天井を実測したのと
+同じ版なので、正規化の前提は変わらない。なお preset 6/4 の実測値は SVT-AV1 2.3.0
 上のもので、4.1.0 では測り直していない。CRF はファイルごとに VMAF ゲートで探索し直すので
 画質の下限は変わらないが、preset の費用対効果は再測定していない。
 
