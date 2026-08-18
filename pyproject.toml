@@ -30,9 +30,10 @@ test = ["pytest>=8"]
 Homepage = "https://github.com/sugi/av1repack"
 Documentation = "https://github.com/sugi/av1repack/tree/main/docs"
 
-[project.scripts]
-av1repack = "av1repack.cli:main"
-
+# Only so that `pip install -e .` works for a contributor setting up the test
+# environment. An editable install keeps the checkout on sys.path, which is
+# what the managed ffmpeg location depends on -- see
+# docs/adr/0022-run-from-a-checkout.md.
 [tool.hatch.build.targets.wheel]
 packages = ["av1repack"]
 

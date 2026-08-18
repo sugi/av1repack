@@ -7,8 +7,9 @@
 
 ## 使い方
 
-初回は ffmpeg を取ってくるところから始まる（「ffmpeg」を参照）。あとは走らせるだけで、
-候補が尽きるまで流し切る。
+インストールはしない。クローンした場所からそのまま走らせる（理由は
+[ADR-0022](docs/adr/0022-run-from-a-checkout.md)）。初回は ffmpeg を取ってくるところから
+始まる（「ffmpeg」を参照）。あとは走らせるだけで、候補が尽きるまで流し切る。
 
     python3 -m av1repack --root /path/to/videos \
         --workdir /tmp/av1repack
