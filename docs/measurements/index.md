@@ -5,3 +5,4 @@ Dated findings with the software versions they were taken against. These record 
 * [Bits per pixel does not predict how much AV1 will save](bpp-is-not-predictive.md) - Spearman 0.196 over 28 files, and every threshold tried discarded more successes than failures.
 * [ffmpeg buffers an unbalanced filtergraph into RAM](ffmpeg-memory.md) - A single 4K VMAF call peaked at 19.2 GB; chunking caps it at 4.4 GB, and thread_queue_size does nothing at any value.
 * [libvmaf does not score identical input as 100](vmaf-ceiling.md) - libvmaf 3.2.0 under vmaf_v0.6.1 returns 97.428 to 99.97 for byte-identical input depending on content, and 1 VMAF point is worth 21.7% of output size.
+* [vmaf_4k_v0.6.1 reads 1.1 to 2.7 points above vmaf_v0.6.1 on the mean, 1.7 to 3.7 on the p5](vmaf-model-by-resolution.md) - The gap widens as quality falls, the 4K model scores identical input as exactly 100, and at a 94/90 floor with an 80% size gate it changes the verdict on two of five 4K files.
