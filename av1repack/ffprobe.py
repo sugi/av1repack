@@ -168,6 +168,14 @@ def _topology(streams: list[dict], path: Path) -> tuple[dict, list[dict]]:
     return real_videos[0], audio
 
 
+EDGE_FRAMES = 8
+"""Per-end tolerance in _validate_cfr_cadence for muxer artifacts at a
+stream's boundary -- HLS segment joins, head trims done by stream copy -- that
+misplace a handful of frames without the stream actually being VFR. Also caps
+the tolerance at len(timestamps) // EDGE_FRAMES per end, so a short stream is
+still checked strictly over at least three quarters of its length."""
+
+
 def _validate_cfr_cadence(path: Path, rate: Fraction,
                           time_base: Fraction) -> None:
     data = _json(["-select_streams", "v:0", "-show_packets",
@@ -190,23 +198,32 @@ def _validate_cfr_cadence(path: Path, rate: Fraction,
             f"cannot establish constant frame rate for {path}: nominal frame "
             f"period {expected_delta} is below one time-base tick")
 
-    anchor = timestamps[0]
-    previous = anchor
-    for index, current in enumerate(timestamps[1:], start=1):
-        delta = current - previous
-        expected_elapsed = index * expected_delta
+    edge_allowance = min(EDGE_FRAMES, len(timestamps) // EDGE_FRAMES)
+    stop = len(timestamps) - edge_allowance
+
+    anchor = 0
+    index = 1
+    while index < stop:
+        current = timestamps[index]
+        delta = current - timestamps[index - 1]
+        expected_elapsed = (index - anchor) * expected_delta
         floor_elapsed = (expected_elapsed.numerator
                          // expected_elapsed.denominator)
         allowed_elapsed = {floor_elapsed}
         if expected_elapsed.denominator != 1:
             allowed_elapsed.add(floor_elapsed + 1)
-        elapsed = current - anchor
+        elapsed = current - timestamps[anchor]
         if delta <= 0 or elapsed not in allowed_elapsed:
-            raise FfprobeError(
-                f"variable frame rate is unsupported for {path}: packet "
-                f"cadence elapsed={elapsed} at index={index}, "
-                f"expected={expected_elapsed} time-base ticks")
-        previous = current
+            if index <= edge_allowance:
+                # A boundary artifact, not drift: re-anchor here and keep
+                # checking the rest at full strictness.
+                anchor = index
+            else:
+                raise FfprobeError(
+                    f"variable frame rate is unsupported for {path}: packet "
+                    f"cadence elapsed={elapsed} at index={index}, "
+                    f"expected={expected_elapsed} time-base ticks")
+        index += 1
 
 
 def _audio_settings(audio: list[dict]) -> tuple[str | None, int | None]:
