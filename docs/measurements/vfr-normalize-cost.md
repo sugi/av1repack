@@ -1,10 +1,10 @@
 ---
 type: Measurement
 title: "Normalizing a non-CFR sample costs an error that grows with duplicate fraction, in a direction that can't be predicted"
-description: "Decimating a CFR source to a known fraction and renormalizing it shows the sample's p5 VMAF shift growing with that fraction while flipping sign by content; the largest shift measured stays under one CRF step through 6% and reaches two steps by 10%. Together with a churn gap in a 311-file corpus (nothing between 0.0302 and 0.1479), that places MAX_NORMALIZE_CHURN at 0.05."
+description: "Decimating a CFR source to a known fraction and renormalizing it shows the sample's p5 VMAF shift growing with that fraction while flipping sign by content; the largest shift measured stays under one CRF step through 6% and reaches two steps by 10%. Together with a churn gap in a 311-file corpus (nothing between 0.0302 and 0.1479), that places MAX_NORMALIZE_CHURN at 0.05. On that same library the change unblocks exactly four non-AV1 files, all of which still fail the size gate -- the yield is a settled verdict, not a re-encode."
 tags: [vfr, cfr, churn, vmaf, normalization]
 status: stable
-generated: { by: claude/sonnet-5, at: 2026-08-20T20:30:00Z }
+generated: { by: claude/sonnet-5, at: 2026-08-20T21:15:00Z }
 ---
 
 # Normalizing a non-CFR sample costs an error that grows with duplicate fraction, in a direction that can't be predicted
@@ -112,18 +112,97 @@ output frames duplicates. `modal` and `mean` are close throughout, and
 `modal` wins narrowly more often; neither dominates the other, which is why
 both are computed rather than picking one.
 
+## What changes on the real library
+
+`probe()` run directly over the same private 311-file library
+`cfr-metadata-vs-packets.md` used:
+
+| | before | after |
+|---|---|---|
+| accepted at the declared rate | 139 | 168 |
+| accepted at a derived rate | -- | 16 |
+| rejected, variable frame rate | 52 | 7 |
+| rejected, other (topology) | 120 | 120 |
+
+52 down to 7 rejected for frame rate looks like the headline number, and it
+overstates the effect the same way
+[cfr-metadata-vs-packets.md](cfr-metadata-vs-packets.md) had to correct an
+earlier overstatement of its own: **most of the 45 files that moved out of
+rejection are already AV1**, and `pipeline._preflight` settles those from
+stream metadata alone, through `is_unambiguous_av1`, before `probe()` -- and
+this change with it -- ever runs. Only four non-AV1 files are actually
+unblocked by it in a real run.
+
+The 29 files that land in "accepted at the declared rate" are not rate
+substitutions at all: their strict cadence check fails, but churn *at the
+nominal rate itself* is already under the cap -- a handful of dropped frames
+on an otherwise-correct grid, like rank 2 in the table above, generalized
+across the library. The 16 accepted at a derived rate are the shape the
+change was built for: a declared rate that is some small-integer multiple of
+the real one, collapsing back down. Six of the sixteen (filenames omitted,
+as elsewhere in this corpus):
+
+| declared rate | derived rate |
+|---|---|
+| 60000/1001 (≈59.94) | 30.00000 |
+| 60000/1001 (≈59.94) | 30.00000 |
+| 150/1 | 30.00000 |
+| 180/1 | 30.00000 |
+| 60/1 | 30.00000 |
+| 359/12 (≈29.92) | 30.00678 |
+
+### End to end
+
+The four non-AV1 files this unblocks, plus the highest-churn file from the
+rate-to-normalize-at table above (rank 12, expected to still be rejected),
+were run through the real CLI with `--dry-run`:
+
+| file (rank above) | result |
+|---|---|
+| 2 | sample predicts 97.1% of source -- over the size limit |
+| 3 | sample predicts 92.4% of source -- over the size limit |
+| 4 | sample predicts 88.9% of source -- over the size limit |
+| 5 | sample predicts 87.0% of source -- over the size limit |
+| 12 | `variable frame rate is unsupported ...` |
+
+All four completed reference build, ceiling measurement, CRF search, VMAF
+and the size gate ([ADR 0002](../adr/0002-size-gate-is-checked-twice.md)) --
+nothing downstream needed to change to handle a derived rate. Rank 12 still
+errors, confirming a genuinely variable file is unaffected by this change.
+
 ## Why it matters
 
 Rejecting every non-CFR file, as ADR 0021 did before this measurement, was
 guarding against something real -- but the guard was set at "any deviation
-at all" when the actual cost is a spectrum, and most of these particular
-files sit at the cheap end of it. Rejecting them cost nothing in safety and
-something in yield. And because the error's sign can't be predicted from
-metadata, a cap on its size is the only kind of guard available -- a
-predictable bias could be subtracted out; this one has to be kept small
-instead.
+at all" when the actual cost is a spectrum, and most files that fail the
+strict check sit at the cheap end of it. Because the error's sign can't be
+predicted from metadata, a cap on its size is the only kind of guard
+available -- a predictable bias could be subtracted out; this one has to be
+kept small instead.
+
+**On this library, the change re-encodes nothing.** All four non-AV1 files
+it actually unblocks predict 87-97% of their source size once run through
+the real search, and every one of them fails the 80% size gate exactly as
+it would have if it had always been CFR. What normalizing buys here is not
+a smaller output file; it is a settled verdict reached by measurement, in
+place of a permanent error. An `error` is a file the tool will retry and
+fail on identically forever; `size_fail` is terminal -- the tool has looked
+at the file and made a decision about it, rather than refusing to look.
+That is a real improvement even though it produced zero re-encodes on this
+particular corpus, and it should not be read as more than that.
 
 ## Method
+
+### Corpus-wide before/after, and the end-to-end run
+
+`probe()` was run directly over every file in the same 311-file library, once
+before this change and once after, and outcomes were tallied into the four
+buckets in the table above. Separately, the four files that changed from
+"rejected" to "accepted at a derived rate" and are not already AV1, plus the
+highest-churn file from the rate-to-normalize-at table, were copied into a
+scratch tree and run through the real CLI with `--dry-run`, so the size-gate
+prediction and the still-correct rejection are both a real pipeline run
+rather than a read of `probe()` in isolation.
 
 ### Duplication cost
 

@@ -4,7 +4,7 @@ title: "Normalize a non-CFR source when it's cheap; one video, at most one audio
 description: "The pipeline already normalizes every accepted file to one declared rate before scoring it, so a variable-rate source is rejected only when normalizing it costs too much -- not because normalizing is impossible."
 tags: [scope, validation, vfr, normalization]
 status: stable
-generated: { by: claude/sonnet-5, at: 2026-08-20T20:30:00Z }
+generated: { by: claude/sonnet-5, at: 2026-08-20T21:15:00Z }
 ---
 
 # Normalize a non-CFR source when it's cheap; one video, at most one audio
@@ -92,3 +92,11 @@ and the rate it was measured at named in the error.
   strict check and the churn search both work from that one list, because
   scanning packets twice is not acceptable on a file with hundreds of
   thousands of them.
+- Verified against a real 311-file library: this turns 52 frame-rate
+  rejections into 7, but almost all of the difference is files that are
+  already AV1 and never reach `probe()` in a real run. Only four non-AV1
+  files are actually unblocked, and on this library all four still fail the
+  80% size gate once run end to end -- the yield here is a settled verdict
+  in place of a permanent error, not a re-encode. See
+  [vfr-normalize-cost.md](../measurements/vfr-normalize-cost.md) for the
+  numbers.
