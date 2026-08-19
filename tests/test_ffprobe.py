@@ -399,3 +399,12 @@ def test_probe_rejects_unsupported_content_streams(monkeypatch, tmp_path,
 
     with pytest.raises(FfprobeError, match="unsupported stream topology"):
         probe(path)
+
+
+def test_the_4k_boundary_has_one_definition():
+    # Two unrelated policies key off it -- the encoder preset and the VMAF
+    # model -- so it lives with the media facts rather than with either.
+    from av1repack import encoder, ffprobe
+
+    assert ffprobe.FOURK_PIXELS == 3840 * 2000
+    assert encoder.FOURK_PIXELS is ffprobe.FOURK_PIXELS

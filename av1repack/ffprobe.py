@@ -11,6 +11,10 @@ from pathlib import Path
 
 from .toolchain import ffprobe_command
 
+# The 4K class. Both the encoder preset and the VMAF model key off it, which is
+# why it is here rather than with either of them.
+FOURK_PIXELS = 3840 * 2000
+
 
 class FfprobeError(RuntimeError):
     pass
