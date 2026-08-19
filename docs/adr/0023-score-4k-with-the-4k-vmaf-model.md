@@ -31,9 +31,10 @@ The floor's numbers were calibrated in `vmaf_v0.6.1` units; keeping them while
 changing the instrument loosens the floor. At the floor, where the score
 decides anything, `vmaf_4k_v0.6.1` reads **+1.72 to +2.01 higher on the mean
 and +2.64 to +3.29 on the p5** (the three measured files whose scores straddle
-it). Concretely: the CRF the floor now selects on the file that pushed this
-decision is one `vmaf_v0.6.1` scores at 91.75 / 87.07 — well under the old
-bar.
+it). Concretely: on the file that pushed this decision the floor now selects
+CRF 34 or higher — the measured ladder ran out at 34, and the shipped search
+runs to 55 — and `vmaf_v0.6.1` scores CRF 34 at 91.75 / 87.07. Wherever the
+search lands, the old model reads that or lower: well under the old bar.
 
 Two of the five measured files flip verdict: one moves from 99.5% of source
 (over the 80% size gate, a `size_fail`) to 73.5%, the other from 84.9% to
