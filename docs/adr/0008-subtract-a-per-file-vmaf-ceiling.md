@@ -27,3 +27,10 @@ slope of 21.7% per VMAF point. Full measurement:
   mean what published VMAF thresholds mean, which is the entire point.
 - This is what rules out delegating the search to a tool that takes a raw VMAF
   threshold. See [ADR-0010](./0010-own-search-loop-instead-of-ab-av1.md).
+- On 4K the subtraction is currently a no-op: since
+  [ADR-0023](./0023-score-4k-with-the-4k-vmaf-model.md) those clips are scored
+  under `vmaf_4k_v0.6.1`, whose measured ceiling is exactly 100 — mean and 5th
+  percentile, on all five files in
+  [vmaf-model-by-resolution.md](../measurements/vmaf-model-by-resolution.md).
+  The pass is kept anyway: "always exactly 100, for all content" is a claim
+  measured on one corpus, not a property to build on.
