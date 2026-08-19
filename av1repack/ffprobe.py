@@ -236,7 +236,7 @@ def probe(path: Path) -> MediaInfo:
     data = _json([
         "-show_entries",
         "format=duration:stream=index,codec_type,codec_name,width,height,"
-        "r_frame_rate,avg_frame_rate,time_base,sample_aspect_ratio,start_time,"
+        "r_frame_rate,time_base,sample_aspect_ratio,start_time,"
         "duration,bit_rate:"
         "stream_disposition:stream_side_data=rotation",
         "-of", "json", str(path),
@@ -252,17 +252,6 @@ def probe(path: Path) -> MediaInfo:
     width = _positive_int(video.get("width"), "width", path)
     height = _positive_int(video.get("height"), "height", path)
     nominal_rate = _rate(video.get("r_frame_rate"), "r_frame_rate", path)
-    average_value = video.get("avg_frame_rate")
-    try:
-        average_rate = _rate(average_value, "avg_frame_rate", path)
-    except FfprobeError as exc:
-        raise FfprobeError(
-            f"variable frame rate is unsupported for {path}: "
-            f"r_frame_rate={nominal_rate}, avg_frame_rate={average_value!r}") from exc
-    if nominal_rate != average_rate:
-        raise FfprobeError(
-            f"variable frame rate is unsupported for {path}: "
-            f"r_frame_rate={nominal_rate}, avg_frame_rate={average_rate}")
     time_base = _rate(video.get("time_base"), "time_base", path)
 
     start_value = video.get("start_time")

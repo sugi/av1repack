@@ -369,6 +369,17 @@ def test_probe_accepts_fractional_cfr_with_quantized_timestamps(tmp_path):
     assert probe(path).fps == pytest.approx(30000 / 1001)
 
 
+def test_probe_accepts_uniform_cadence_when_summary_rates_disagree(
+        fractional_avg_rate_clip):
+    rates = _named_probe(fractional_avg_rate_clip,
+                         "stream=r_frame_rate,avg_frame_rate")["streams"][0]
+    assert rates["r_frame_rate"] != rates["avg_frame_rate"]
+
+    info = probe(fractional_avg_rate_clip)
+
+    assert info.fps == pytest.approx(30000 / 1001)
+
+
 def test_probe_rejects_multiple_audio_streams(multi_audio_clip):
     with pytest.raises(FfprobeError, match="audio"):
         probe(multi_audio_clip)
