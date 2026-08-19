@@ -1,6 +1,6 @@
 """VMAF measurement, chunked and ceiling-corrected.
 
-Two facts drive this module's shape.
+Three facts drive this module's shape.
 
 Memory: ffmpeg buffers a multi-input filtergraph in RAM whenever one side
 outruns the other, and libvmaf consumes far slower than a raw file feeds. A
@@ -8,7 +8,7 @@ single call peaked at 19.2 GB on a 4K sample; thread_queue_size made no
 difference at any value. Seeking through the clip in bounded chunks is the only
 thing that caps it (4.4 GB measured).
 
-Scale: libvmaf 3.2.0 with model vmaf_v0.6.1 scores byte-identical input at
+Scale: libvmaf under vmaf_v0.6.1 scores byte-identical input at
 97.4-100 depending on content, not 100. The ceiling is measured per clip and
 subtracted out so the thresholds mean what published VMAF thresholds mean.
 
@@ -53,8 +53,9 @@ def model_for(width: int, height: int) -> str:
     4K frames it penalises fine detail harder than a viewer at a 4K viewing
     distance does, which makes a fixed floor a stricter demand on 4K than on
     anything else. A pixel count does not catch ultra-wide 4K (3840x1600 is
-    6.14 Mpx against the threshold's 7.68 Mpx); no such file exists in the
-    library, and a second rule costs more than it is worth.
+    6.14 Mpx against the threshold's 7.68 Mpx). Whether the library holds one
+    is untested, since the scan that found its 4K files selected on this same
+    rule; a second rule costs more than it is worth until one shows up.
     """
     return FOURK_MODEL if width * height >= FOURK_PIXELS else DEFAULT_MODEL
 
