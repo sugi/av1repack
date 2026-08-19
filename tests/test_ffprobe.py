@@ -362,11 +362,132 @@ def test_cadence_accepts_fractional_ticks_with_bounded_phase(monkeypatch,
         path, Fraction(30000, 1001), Fraction(1, 1000))
 
 
+def _cadence_document(monkeypatch, tmp_path, name, timestamps):
+    path = tmp_path / name
+    document = {
+        "packets": [{"pts": str(pts)} for pts in timestamps],
+        "programs": [],
+        "stream_groups": [],
+    }
+    monkeypatch.setattr(ffprobe, "_ffprobe", lambda args: json.dumps(document))
+    return path
+
+
+def _uniform_timestamps(count, period, *, defect_at, shortfall):
+    """count timestamps on an exact period grid, with the gap ending at
+    defect_at shortened by shortfall ticks -- everything before and after it
+    stays uniform, matching a single misplaced frame."""
+    timestamps = [i * period for i in range(count)]
+    for i in range(defect_at, count):
+        timestamps[i] -= shortfall
+    return timestamps
+
+
+def test_cadence_tolerates_a_short_frame_at_the_head(monkeypatch, tmp_path):
+    count = ffprobe.EDGE_FRAMES * 10
+    timestamps = _uniform_timestamps(count, 10, defect_at=1, shortfall=3)
+    path = _cadence_document(monkeypatch, tmp_path, "head-defect.mkv",
+                             timestamps)
+
+    ffprobe._validate_cfr_cadence(path, Fraction(1, 1), Fraction(1, 10))
+
+
+def test_cadence_tolerates_a_short_frame_at_the_tail(monkeypatch, tmp_path):
+    count = ffprobe.EDGE_FRAMES * 10
+    timestamps = _uniform_timestamps(count, 10, defect_at=count - 1,
+                                     shortfall=3)
+    path = _cadence_document(monkeypatch, tmp_path, "tail-defect.mkv",
+                             timestamps)
+
+    ffprobe._validate_cfr_cadence(path, Fraction(1, 1), Fraction(1, 10))
+
+
+def test_cadence_accepts_a_defect_exactly_at_the_edge_allowance(monkeypatch,
+                                                                 tmp_path):
+    count = ffprobe.EDGE_FRAMES * 10
+    timestamps = _uniform_timestamps(count, 10, defect_at=ffprobe.EDGE_FRAMES,
+                                     shortfall=3)
+    path = _cadence_document(monkeypatch, tmp_path, "at-allowance.mkv",
+                             timestamps)
+
+    ffprobe._validate_cfr_cadence(path, Fraction(1, 1), Fraction(1, 10))
+
+
+def test_cadence_rejects_a_defect_one_frame_past_the_head_allowance(
+        monkeypatch, tmp_path):
+    count = ffprobe.EDGE_FRAMES * 10
+    timestamps = _uniform_timestamps(
+        count, 10, defect_at=ffprobe.EDGE_FRAMES + 1, shortfall=3)
+    path = _cadence_document(monkeypatch, tmp_path, "past-head.mkv",
+                             timestamps)
+
+    with pytest.raises(FfprobeError, match="variable frame rate"):
+        ffprobe._validate_cfr_cadence(path, Fraction(1, 1), Fraction(1, 10))
+
+
+def test_cadence_rejects_a_defect_one_frame_past_the_tail_allowance(
+        monkeypatch, tmp_path):
+    count = ffprobe.EDGE_FRAMES * 10
+    timestamps = _uniform_timestamps(
+        count, 10, defect_at=count - ffprobe.EDGE_FRAMES - 1, shortfall=3)
+    path = _cadence_document(monkeypatch, tmp_path, "past-tail.mkv",
+                             timestamps)
+
+    with pytest.raises(FfprobeError, match="variable frame rate"):
+        ffprobe._validate_cfr_cadence(path, Fraction(1, 1), Fraction(1, 10))
+
+
+def test_cadence_rejects_a_defect_in_the_middle(monkeypatch, tmp_path):
+    """The edge allowance must not blunt detection of drift away from the
+    boundary -- this is what keeps the check meaningful at all."""
+    count = ffprobe.EDGE_FRAMES * 10
+    timestamps = _uniform_timestamps(count, 10, defect_at=count // 2,
+                                     shortfall=3)
+    path = _cadence_document(monkeypatch, tmp_path, "middle-defect.mkv",
+                             timestamps)
+
+    with pytest.raises(FfprobeError, match="variable frame rate"):
+        ffprobe._validate_cfr_cadence(path, Fraction(1, 1), Fraction(1, 10))
+
+
+def test_cadence_shrinks_the_allowance_on_a_short_stream(monkeypatch,
+                                                          tmp_path):
+    """A stream too short for the full EDGE_FRAMES budget is still checked
+    strictly outside its own, smaller, budget."""
+    count = ffprobe.EDGE_FRAMES * 5
+    shrunk_allowance = count // ffprobe.EDGE_FRAMES
+    assert shrunk_allowance < ffprobe.EDGE_FRAMES
+
+    at_cap = _cadence_document(
+        monkeypatch, tmp_path, "short-at-cap.mkv",
+        _uniform_timestamps(count, 10, defect_at=shrunk_allowance,
+                            shortfall=3))
+    ffprobe._validate_cfr_cadence(at_cap, Fraction(1, 1), Fraction(1, 10))
+
+    past_cap = _cadence_document(
+        monkeypatch, tmp_path, "short-past-cap.mkv",
+        _uniform_timestamps(count, 10, defect_at=shrunk_allowance + 1,
+                            shortfall=3))
+    with pytest.raises(FfprobeError, match="variable frame rate"):
+        ffprobe._validate_cfr_cadence(past_cap, Fraction(1, 1), Fraction(1, 10))
+
+
 def test_probe_accepts_fractional_cfr_with_quantized_timestamps(tmp_path):
     path = make_clip(tmp_path / "fractional.mp4", size="160x120",
                      fps="30000/1001", duration=2.0)
 
     assert probe(path).fps == pytest.approx(30000 / 1001)
+
+
+def test_probe_accepts_uniform_cadence_when_summary_rates_disagree(
+        fractional_avg_rate_clip):
+    rates = _named_probe(fractional_avg_rate_clip,
+                         "stream=r_frame_rate,avg_frame_rate")["streams"][0]
+    assert rates["r_frame_rate"] != rates["avg_frame_rate"]
+
+    info = probe(fractional_avg_rate_clip)
+
+    assert info.fps == pytest.approx(30000 / 1001)
 
 
 def test_probe_rejects_multiple_audio_streams(multi_audio_clip):

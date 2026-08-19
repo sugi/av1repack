@@ -162,6 +162,15 @@ def one_tick_gap_vfr_clip(tmp_path):
 
 
 @pytest.fixture
+def fractional_avg_rate_clip(tmp_path):
+    """FLV estimates avg_frame_rate from the codec's declared rate rather
+    than nb_frames/duration, so it diverges from r_frame_rate even though the
+    packet cadence below is exactly the quantized 30000/1001 grid."""
+    return make_clip(tmp_path / "fractional_avg_rate.flv", size="160x120",
+                     fps="30000/1001", duration=1.0)
+
+
+@pytest.fixture
 def multi_audio_clip(tmp_path):
     dest = tmp_path / "multi_audio.mkv"
     _run(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
