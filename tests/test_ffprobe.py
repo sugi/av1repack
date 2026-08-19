@@ -1,4 +1,5 @@
 import json
+import random
 import subprocess
 from fractions import Fraction
 
@@ -292,8 +293,12 @@ def test_probe_rejects_vfr_when_summary_rates_are_equal(equal_rate_vfr_clip):
         probe(equal_rate_vfr_clip)
 
 
-def test_probe_rejects_equal_rate_vfr_with_one_missing_tick(
+def test_probe_normalizes_equal_rate_vfr_with_one_missing_tick(
         one_tick_gap_vfr_clip):
+    """Regression guard for the historical equal-rate-doesn't-mean-CFR bug:
+    r_frame_rate == avg_frame_rate here, so only the packet-level cadence
+    check catches the gap at all. One dropped frame out of 49 is cheap to
+    normalize, so this now settles rather than being rejected outright."""
     metadata = _named_probe(
         one_tick_gap_vfr_clip,
         "stream=r_frame_rate,avg_frame_rate,time_base")
@@ -308,8 +313,9 @@ def test_probe_rejects_equal_rate_vfr_with_one_missing_tick(
     }
     assert timestamps[19:22] == [19, 21, 22]
 
-    with pytest.raises(FfprobeError, match="variable frame rate"):
-        probe(one_tick_gap_vfr_clip)
+    info = probe(one_tick_gap_vfr_clip)
+
+    assert info.fps == pytest.approx(25.0)
 
 
 def test_cadence_rejects_accumulated_fractional_tick_drift(monkeypatch,
@@ -470,6 +476,97 @@ def test_cadence_shrinks_the_allowance_on_a_short_stream(monkeypatch,
                             shortfall=3))
     with pytest.raises(FfprobeError, match="variable frame rate"):
         ffprobe._validate_cfr_cadence(past_cap, Fraction(1, 1), Fraction(1, 10))
+
+
+def _probe_with_packets(monkeypatch, tmp_path, name, timestamps,
+                        **video_overrides):
+    """Wire a synthetic packet timeline through probe() itself, branching the
+    monkeypatched _ffprobe on which of the two calls probe() makes -- the
+    stream/format document, or -show_packets -- rather than on call order."""
+    path = tmp_path / name
+    path.touch()
+    stream_document = _probe_document(**video_overrides)
+    packets_document = {"packets": [{"pts": str(pts)} for pts in timestamps]}
+
+    def fake_ffprobe(args):
+        if "-show_packets" in args:
+            return json.dumps(packets_document)
+        return json.dumps(stream_document)
+
+    monkeypatch.setattr(ffprobe, "_ffprobe", fake_ffprobe)
+    return path
+
+
+def _held_frame_timestamps(count, period, holes):
+    """count timestamps on an exact period grid with the frames at `holes`
+    removed entirely -- unlike _uniform_timestamps' shifted frame, this drops
+    a frame rather than displacing it, so the slot after a hole duplicates
+    the one before it instead of drifting off-grid."""
+    timestamps = [i * period for i in range(count)]
+    return [t for i, t in enumerate(timestamps) if i not in holes]
+
+
+def test_probe_skips_the_normalize_search_when_cadence_already_passes(
+        monkeypatch, clip):
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("normalize search ran for a CFR file")
+    monkeypatch.setattr(ffprobe, "_normalize_rate", fail_if_called)
+
+    assert probe(clip).fps == pytest.approx(25.0)
+
+
+def test_probe_normalizes_a_doubled_nominal_rate_to_the_real_rate(
+        monkeypatch, tmp_path):
+    """The fffb56a1 / FC2-PPV shape: r_frame_rate is exactly twice the real
+    rate, so every other grid slot at the nominal rate is empty. The modal
+    inter-packet delta lands exactly on the real rate instead."""
+    real_period = 2000  # ticks, at time_base 1/50000 -> real rate 25 fps
+    timestamps = [i * real_period for i in range(80)]
+    path = _probe_with_packets(
+        monkeypatch, tmp_path, "doubled-nominal.mkv", timestamps,
+        r_frame_rate="50/1", time_base="1/50000")
+
+    assert probe(path).fps == pytest.approx(25.0)
+
+
+def test_probe_rejects_a_bursty_stream_at_every_candidate_rate(
+        monkeypatch, tmp_path):
+    """Frames held for 1x, 2x and 5x the base period, in no fixed cycle.
+    Unlike a genuinely repeating pattern (3:2 pulldown), no candidate rate
+    can average this away cheaply -- nominal, modal and mean all land above
+    the cap."""
+    rng = random.Random(1234)
+    deltas = [rng.choice((1, 2, 5)) * 100 for _ in range(200)]
+    timestamps = [0]
+    for delta in deltas:
+        timestamps.append(timestamps[-1] + delta)
+    path = _probe_with_packets(
+        monkeypatch, tmp_path, "bursty.mkv", timestamps,
+        r_frame_rate="10/1", time_base="1/1000")
+
+    with pytest.raises(FfprobeError, match="churn"):
+        probe(path)
+
+
+def test_probe_normalizes_churn_exactly_at_the_cap(monkeypatch, tmp_path):
+    # 100 output slots, 5 held frames -> churn 5/100, at MAX_NORMALIZE_CHURN.
+    timestamps = _held_frame_timestamps(100, 100, {15, 30, 45, 60, 75})
+    path = _probe_with_packets(
+        monkeypatch, tmp_path, "at-cap.mkv", timestamps,
+        r_frame_rate="1/100", time_base="1/1")
+
+    assert probe(path).fps == pytest.approx(0.01)
+
+
+def test_probe_rejects_churn_just_over_the_cap(monkeypatch, tmp_path):
+    # 100 output slots, 6 held frames -> churn 6/100, one frame past the cap.
+    timestamps = _held_frame_timestamps(100, 100, {15, 28, 41, 54, 67, 80})
+    path = _probe_with_packets(
+        monkeypatch, tmp_path, "over-cap.mkv", timestamps,
+        r_frame_rate="1/100", time_base="1/1")
+
+    with pytest.raises(FfprobeError, match=r"churn=0\.0600"):
+        probe(path)
 
 
 def test_probe_accepts_fractional_cfr_with_quantized_timestamps(tmp_path):
