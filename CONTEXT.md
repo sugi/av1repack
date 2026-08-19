@@ -40,17 +40,20 @@ To keep processing until no candidate is left, rather than stopping at a count.
 
 **Quality floor**:
 The pair of normalized VMAF thresholds an encode must meet: a mean and a 5th
-percentile, both.
+percentile, both. The pair is the same at every resolution; the VMAF model
+producing the scores is not.
 _Avoid_: threshold, minimum quality, target
 
 **Ceiling**:
-The VMAF score libvmaf gives a clip when compared against a byte-identical copy
-of itself. Measured per file, because it varies with content.
+The VMAF score libvmaf gives a clip when compared, under the model for the
+clip's resolution, against a byte-identical copy of itself. Measured per file,
+because it varies with content.
 _Avoid_: baseline, maximum, reference score
 
 **Normalized VMAF**:
-A VMAF score with that clip's ceiling subtracted out. Every score the tool
-compares against the floor is normalized.
+A VMAF score with that clip's ceiling subtracted out, score and ceiling taken
+under the same model. Every score the tool compares against the floor is
+normalized.
 _Avoid_: corrected VMAF, adjusted score, scaled VMAF
 
 **Reference**:

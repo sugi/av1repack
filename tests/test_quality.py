@@ -1,12 +1,15 @@
+import json
 import subprocess
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 import av1repack.quality as quality
 from av1repack.ffprobe import probe
 from av1repack.progress import Reporter
-from av1repack.quality import (Score, chunk_frames, measure_ceiling, measure_raw,
-                               normalize)
+from av1repack.quality import (DEFAULT_MODEL, FOURK_MODEL, Score, chunk_frames,
+                               measure_ceiling, measure_raw, model_for, normalize)
 from av1repack.reference import build_reference
 from av1repack.toolchain import ffmpeg_command
 from tests.conftest import make_clip
@@ -134,3 +137,81 @@ def test_normalize_shifts_by_the_ceiling_deficit():
     assert out.mean == pytest.approx(94.0)
     assert out.p5 == pytest.approx(91.0)
     assert out.frames == 10
+
+
+def test_model_for_picks_the_4k_model_only_for_4k():
+    assert model_for(3840, 2160) == FOURK_MODEL
+    assert model_for(2160, 3840) == FOURK_MODEL      # portrait 4K counts too
+    assert model_for(3840, 2000) == FOURK_MODEL      # exactly FOURK_PIXELS
+    assert model_for(3840, 1999) == DEFAULT_MODEL    # one row under it
+    assert model_for(2560, 1440) == DEFAULT_MODEL
+    assert model_for(1920, 1080) == DEFAULT_MODEL
+    assert model_for(320, 240) == DEFAULT_MODEL
+    assert (DEFAULT_MODEL, FOURK_MODEL) == ("vmaf_v0.6.1", "vmaf_4k_v0.6.1")
+
+
+def _model_recording_run(calls):
+    """Stand in for ffmpeg: capture the command, write the log libvmaf would."""
+    def run(args, **kwargs):
+        calls.append(args)
+        graph = args[args.index("-lavfi") + 1]
+        log = Path(graph.split("log_path=")[1].split(":")[0])
+        log.write_text(json.dumps({"frames": [{"metrics": {"vmaf": 95.0}}]}))
+        return 0, ""
+    return run
+
+
+def _fake_ref(tmp_path, width, height):
+    return SimpleNamespace(path=tmp_path / "ref.yuv", width=width,
+                           height=height, fps=25.0, frames=10)
+
+
+def _models_used(calls):
+    """One entry per call. Raises if any call named no model, rather than
+    silently dropping it — a model-less call is the exact ADR-0008 failure
+    this suite must not paper over."""
+    graphs = [args[args.index("-lavfi") + 1] for args in calls]
+    return [g.split("model=version=")[1].split(":")[0] for g in graphs]
+
+
+def test_4k_is_scored_with_the_4k_model(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(quality.ffrun, "run", _model_recording_run(calls))
+
+    measure_raw(tmp_path / "enc.mkv", _fake_ref(tmp_path, 3840, 2160))
+
+    assert set(_models_used(calls)) == {"vmaf_4k_v0.6.1"}
+
+
+def test_below_4k_names_the_default_model_explicitly(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(quality.ffrun, "run", _model_recording_run(calls))
+
+    measure_raw(tmp_path / "enc.mkv", _fake_ref(tmp_path, 1920, 1080))
+
+    assert set(_models_used(calls)) == {"vmaf_v0.6.1"}
+
+
+@pytest.mark.parametrize(("width", "height"), [(3840, 2160), (1920, 1080)])
+def test_the_ceiling_and_the_sample_are_scored_with_one_model(
+        monkeypatch, tmp_path, width, height):
+    # A ceiling measured under a different model than the sample would make
+    # normalize() subtract the wrong thing, quietly. See ADR-0008.
+    calls = []
+    monkeypatch.setattr(quality.ffrun, "run", _model_recording_run(calls))
+    ref = _fake_ref(tmp_path, width, height)
+
+    measure_raw(tmp_path / "enc.mkv", ref)
+    raw_calls = len(calls)
+    measure_ceiling(ref)
+
+    assert raw_calls > 0 and len(calls) > raw_calls
+    assert len(set(_models_used(calls))) == 1
+
+
+@pytest.mark.parametrize("model", [DEFAULT_MODEL, FOURK_MODEL])
+def test_the_managed_build_carries_both_models(monkeypatch, ref, model):
+    # The feature is two model names handed to ffmpeg. A build missing one,
+    # or a typo in either, passes every other test and fails on real work.
+    monkeypatch.setattr(quality, "model_for", lambda width, height: model)
+    assert measure_ceiling(ref).mean > 90.0

@@ -11,10 +11,9 @@ from __future__ import annotations
 from pathlib import Path
 
 from . import ffrun
-from .ffprobe import MediaInfo
+from .ffprobe import FOURK_PIXELS, MediaInfo
 from .toolchain import ffmpeg_command
 
-FOURK_PIXELS = 3840 * 2000
 AUDIO_BITRATE = "96k"
 THIN_AUDIO_BITRATE = "64k"
 THIN_AAC_BITS = 100_000

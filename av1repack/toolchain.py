@@ -2,8 +2,7 @@
 
 PATH is not consulted. The build decides the encoder, and that decides the run:
 the distribution here ships SVT-AV1 2.3.0 where the fetched build carries
-4.1.0. libvmaf is 3.2.0 in both, which is the version `design.md` measured the
-scoring ceiling against.
+4.2.0, and which one produced a file has to stay answerable from the run log.
 """
 from __future__ import annotations
 

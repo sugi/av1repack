@@ -20,12 +20,21 @@ would make the state file's records incomparable to each other.
 
 ## Why not the distribution's build
 
-Debian trixie ships SVT-AV1 2.3.0; the fetched build carries 4.1.0. Two major
-versions of encoder work, and speed at equal quality is what a multi-day run is
-bounded by. The fetched libvmaf is 3.2.0 — the same version the ceiling in
-[vmaf-ceiling.md](../measurements/vmaf-ceiling.md) was measured against, so the
-correction in [ADR-0008](./0008-subtract-a-per-file-vmaf-ceiling.md) keeps
-meaning what it says.
+Debian trixie ships SVT-AV1 2.3.0; the fetched build carries 4.2.0
+(`v4.2.0-73-gfb0ed7e59`). Two major versions of encoder work, and speed at
+equal quality is what a multi-day run is bounded by. The fetched libvmaf
+identifies itself only by revision — `e80d6c5` in its own JSON log, with no
+release number — and the correction in
+[ADR-0008](./0008-subtract-a-per-file-vmaf-ceiling.md) does not need it
+pinned: the ceiling is re-measured per file at run time, and a file's ceiling
+and its scores always come from one build, so normalization survives libvmaf
+drift by construction. What a fixed version would buy is narrower — whether
+the numbers recorded in [vmaf-ceiling.md](../measurements/vmaf-ceiling.md)
+can be read unadjusted — and on this build they can: the five per-file
+ceilings re-measured in
+[vmaf-model-by-resolution.md](../measurements/vmaf-model-by-resolution.md)
+land at 99.835-99.941 on the mean and 98.808-99.863 on the p5, inside the
+97.80-99.97 band that note recorded for real material.
 
 ## Considered and rejected
 

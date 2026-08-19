@@ -1,6 +1,6 @@
 """VMAF measurement, chunked and ceiling-corrected.
 
-Two facts drive this module's shape.
+Three facts drive this module's shape.
 
 Memory: ffmpeg buffers a multi-input filtergraph in RAM whenever one side
 outruns the other, and libvmaf consumes far slower than a raw file feeds. A
@@ -8,9 +8,13 @@ single call peaked at 19.2 GB on a 4K sample; thread_queue_size made no
 difference at any value. Seeking through the clip in bounded chunks is the only
 thing that caps it (4.4 GB measured).
 
-Scale: libvmaf 3.2.0 with model vmaf_v0.6.1 scores byte-identical input at
+Scale: libvmaf under vmaf_v0.6.1 scores byte-identical input at
 97.4-100 depending on content, not 100. The ceiling is measured per clip and
 subtracted out so the thresholds mean what published VMAF thresholds mean.
+
+Resolution: the model is chosen per clip, because vmaf_v0.6.1 is trained on
+1080p and is the wrong instrument for native 4K. Both the ceiling and the
+sample go through _run_chunks so that one clip is never scored two ways.
 """
 from __future__ import annotations
 
@@ -20,10 +24,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import ffrun
+from .ffprobe import FOURK_PIXELS
 from .toolchain import ffmpeg_command
 
 CHUNK_BUDGET_BYTES = 2_000_000_000
 MIN_CHUNK_FRAMES = 24
+DEFAULT_MODEL = "vmaf_v0.6.1"
+FOURK_MODEL = "vmaf_4k_v0.6.1"
 
 
 @dataclass(frozen=True)
@@ -37,6 +44,20 @@ def chunk_frames(width: int, height: int, budget: int = CHUNK_BUDGET_BYTES) -> i
     """Frames per VMAF pass. Both sides are held decoded, hence the factor of 2."""
     per_frame = width * height * 3 // 2
     return max(MIN_CHUNK_FRAMES, budget // (per_frame * 2))
+
+
+def model_for(width: int, height: int) -> str:
+    """The libvmaf model trained for content of this resolution.
+
+    vmaf_v0.6.1 is trained on 1080p viewed at three picture heights. Fed native
+    4K frames it penalises fine detail harder than a viewer at a 4K viewing
+    distance does, which makes a fixed floor a stricter demand on 4K than on
+    anything else. A pixel count does not catch ultra-wide 4K (3840x1600 is
+    6.14 Mpx against the threshold's 7.68 Mpx). Whether the library holds one
+    is untested, since the scan that found its 4K files selected on this same
+    rule; a second rule costs more than it is worth until one shows up.
+    """
+    return FOURK_MODEL if width * height >= FOURK_PIXELS else DEFAULT_MODEL
 
 
 def _raw_input(ref, start: float, length: float) -> list[str]:
@@ -57,6 +78,7 @@ def _pool(values: list[float], frames: int) -> Score:
 def _run_chunks(ref, distorted_args, threads: int, reporter=None,
                 stage: str = "vmaf", detail: str = "") -> Score:
     step = chunk_frames(ref.width, ref.height)
+    model = model_for(ref.width, ref.height)
     chunks = (ref.frames + step - 1) // step
     scores: list[float] = []
     with tempfile.TemporaryDirectory() as td:
@@ -68,7 +90,8 @@ def _run_chunks(ref, distorted_args, threads: int, reporter=None,
             graph = (
                 f"[0:v]format=yuv420p,settb=AVTB,setpts=N/({ref.fps}*TB)[d];"
                 f"[1:v]format=yuv420p,settb=AVTB,setpts=N/({ref.fps}*TB)[r];"
-                f"[d][r]libvmaf=n_threads={threads}:log_fmt=json:log_path={log}"
+                f"[d][r]libvmaf=n_threads={threads}:model=version={model}"
+                f":log_fmt=json:log_path={log}"
             )
             on_progress = None
             if reporter is not None:

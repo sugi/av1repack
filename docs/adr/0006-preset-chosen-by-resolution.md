@@ -24,11 +24,15 @@ At 4K, preset 4 means 2-3 hours per file; preset 6 buys back most of that for a
 and the absolute times are short enough that the multiplier does not dominate.
 
 The threshold is `width * height >= 3840 * 2000`, which is deliberately just
-under true 4K so that near-4K material lands on the same side.
+under true 4K so that near-4K material lands on the same side. The boundary is
+not the preset's own: it is the project's one definition of the 4K class, kept
+in `ffprobe.py`, and the VMAF model is chosen by the same rule
+([ADR-0023](./0023-score-4k-with-the-4k-vmaf-model.md)), so moving the
+boundary for one policy now moves both.
 
 ## Status
 
-Measured on **SVT-AV1 2.3.0**. The shipped build is 4.1.0 and this split has not
+Measured on **SVT-AV1 2.3.0**. The shipped build is 4.2.0 and this split has not
 been re-measured on it. The quality floor is unaffected — CRF is searched per
 file against a per-file ceiling, so a differently-tuned encoder changes which
 CRF is picked, not whether the floor is met. Only the cost/benefit ratio above
