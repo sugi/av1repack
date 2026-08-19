@@ -5,8 +5,8 @@ import pytest
 import av1repack.quality as quality
 from av1repack.ffprobe import probe
 from av1repack.progress import Reporter
-from av1repack.quality import (Score, chunk_frames, measure_ceiling, measure_raw,
-                               normalize)
+from av1repack.quality import (DEFAULT_MODEL, FOURK_MODEL, Score, chunk_frames,
+                               measure_ceiling, measure_raw, model_for, normalize)
 from av1repack.reference import build_reference
 from av1repack.toolchain import ffmpeg_command
 from tests.conftest import make_clip
@@ -134,3 +134,14 @@ def test_normalize_shifts_by_the_ceiling_deficit():
     assert out.mean == pytest.approx(94.0)
     assert out.p5 == pytest.approx(91.0)
     assert out.frames == 10
+
+
+def test_model_for_picks_the_4k_model_only_for_4k():
+    assert model_for(3840, 2160) == FOURK_MODEL
+    assert model_for(2160, 3840) == FOURK_MODEL      # portrait 4K counts too
+    assert model_for(3840, 2000) == FOURK_MODEL      # exactly FOURK_PIXELS
+    assert model_for(3840, 1999) == DEFAULT_MODEL    # one row under it
+    assert model_for(2560, 1440) == DEFAULT_MODEL
+    assert model_for(1920, 1080) == DEFAULT_MODEL
+    assert model_for(320, 240) == DEFAULT_MODEL
+    assert (DEFAULT_MODEL, FOURK_MODEL) == ("vmaf_v0.6.1", "vmaf_4k_v0.6.1")

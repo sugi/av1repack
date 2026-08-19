@@ -20,10 +20,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import ffrun
+from .ffprobe import FOURK_PIXELS
 from .toolchain import ffmpeg_command
 
 CHUNK_BUDGET_BYTES = 2_000_000_000
 MIN_CHUNK_FRAMES = 24
+DEFAULT_MODEL = "vmaf_v0.6.1"
+FOURK_MODEL = "vmaf_4k_v0.6.1"
 
 
 @dataclass(frozen=True)
@@ -37,6 +40,19 @@ def chunk_frames(width: int, height: int, budget: int = CHUNK_BUDGET_BYTES) -> i
     """Frames per VMAF pass. Both sides are held decoded, hence the factor of 2."""
     per_frame = width * height * 3 // 2
     return max(MIN_CHUNK_FRAMES, budget // (per_frame * 2))
+
+
+def model_for(width: int, height: int) -> str:
+    """The libvmaf model trained for content of this resolution.
+
+    vmaf_v0.6.1 is trained on 1080p viewed at three picture heights. Fed native
+    4K frames it penalises fine detail harder than a viewer at a 4K viewing
+    distance does, which makes a fixed floor a stricter demand on 4K than on
+    anything else. A pixel count does not catch ultra-wide 4K (3840x1600 is
+    6.14 Mpx against the threshold's 7.68 Mpx); no such file exists in the
+    library, and a second rule costs more than it is worth.
+    """
+    return FOURK_MODEL if width * height >= FOURK_PIXELS else DEFAULT_MODEL
 
 
 def _raw_input(ref, start: float, length: float) -> list[str]:
