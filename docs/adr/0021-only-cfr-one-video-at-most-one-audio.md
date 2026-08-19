@@ -4,7 +4,7 @@ title: "Normalize a non-CFR source when it's cheap; one video, at most one audio
 description: "The pipeline already normalizes every accepted file to one declared rate before scoring it, so a variable-rate source is rejected only when normalizing it costs too much -- not because normalizing is impossible."
 tags: [scope, validation, vfr, normalization]
 status: stable
-generated: { by: claude/sonnet-5, at: 2026-08-20T18:52:52Z }
+generated: { by: claude/sonnet-5, at: 2026-08-20T20:30:00Z }
 ---
 
 # Normalize a non-CFR source when it's cheap; one video, at most one audio
@@ -28,8 +28,12 @@ more than `MAX_NORMALIZE_CHURN` lets through. See
 This does not retime the delivered file (ADR 0004: never rescale, never
 retime). `encoder.encode_full` reads the source directly, with no `fps`
 filter, and passes its own timestamps through -- the file that ships keeps
-its original cadence exactly. Only the *sample* the CRF search is measured
-against is normalized, the same as it always was for a CFR source.
+its original cadence exactly. Verified directly on a real variable-rate
+source (`fb309fe7…`, 3581 packets, declared `r_frame_rate=60000/1001` but
+packets averaging `avg_frame_rate ≈ 30.63`): the encode came out to 3581
+frames, `avg_frame_rate` still ≈30.63, and a duration of 116.92s against the
+source's own 116.93s. Only the *sample* the CRF search is measured against
+is normalized, the same as it always was for a CFR source.
 
 ## What "cheap" means
 

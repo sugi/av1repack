@@ -247,12 +247,14 @@ def _check_cadence(timestamps: list[int], rate: Fraction, time_base: Fraction,
 MAX_NORMALIZE_CHURN = 0.05
 """Cap on how much normalizing a non-CFR stream is allowed to cost before the
 file is rejected outright, as fraction of fps-filter output slots that
-duplicate or drop a frame (see _churn). Set from a churn measurement across a
-real library: the cheapest-to-normalize files that were previously rejected
-cluster at or below 0.0302 churn, and the next cheapest is 0.1479 -- a wide
-gap with 0.05 in the middle of it. By the size/VMAF slopes in
-docs/measurements/vmaf-ceiling.md, 0.05 churn is worth about 0.25 VMAF
-points, under one CRF step. See
+duplicate or drop a frame (see _churn). Bounded from two directions: across a
+real library, the cheapest-to-normalize files that were previously rejected
+cluster at or below 0.0302 churn and the next cheapest is 0.1479, a wide gap
+with 0.05 in the middle; and a decimate-and-renormalize sweep at a known
+duplicate fraction shows the resulting VMAF error growing with fraction but
+flipping sign by content -- unpredictable, so it can only be bounded, not
+corrected -- with the largest error measured staying under one CRF step
+through 6% and reaching two steps by 10%. See
 docs/measurements/vfr-normalize-cost.md for the full measurement."""
 
 
