@@ -11,6 +11,10 @@ thing that caps it (4.4 GB measured).
 Scale: libvmaf 3.2.0 with model vmaf_v0.6.1 scores byte-identical input at
 97.4-100 depending on content, not 100. The ceiling is measured per clip and
 subtracted out so the thresholds mean what published VMAF thresholds mean.
+
+Resolution: the model is chosen per clip, because vmaf_v0.6.1 is trained on
+1080p and is the wrong instrument for native 4K. Both the ceiling and the
+sample go through _run_chunks so that one clip is never scored two ways.
 """
 from __future__ import annotations
 
@@ -73,6 +77,7 @@ def _pool(values: list[float], frames: int) -> Score:
 def _run_chunks(ref, distorted_args, threads: int, reporter=None,
                 stage: str = "vmaf", detail: str = "") -> Score:
     step = chunk_frames(ref.width, ref.height)
+    model = model_for(ref.width, ref.height)
     chunks = (ref.frames + step - 1) // step
     scores: list[float] = []
     with tempfile.TemporaryDirectory() as td:
@@ -84,7 +89,8 @@ def _run_chunks(ref, distorted_args, threads: int, reporter=None,
             graph = (
                 f"[0:v]format=yuv420p,settb=AVTB,setpts=N/({ref.fps}*TB)[d];"
                 f"[1:v]format=yuv420p,settb=AVTB,setpts=N/({ref.fps}*TB)[r];"
-                f"[d][r]libvmaf=n_threads={threads}:log_fmt=json:log_path={log}"
+                f"[d][r]libvmaf=n_threads={threads}:model=version={model}"
+                f":log_fmt=json:log_path={log}"
             )
             on_progress = None
             if reporter is not None:
