@@ -5,7 +5,8 @@ from types import SimpleNamespace
 import pytest
 
 import av1repack.encoder as encoder
-from av1repack.encoder import EncodeError, encode_full, encode_sample, preset_for
+from av1repack.encoder import (EncodeError, audio_bitrate_for, encode_full,
+                              encode_sample, preset_for)
 from av1repack.ffprobe import probe
 from av1repack.progress import Reporter
 from av1repack.reference import build_reference
@@ -137,6 +138,28 @@ def test_encode_full_preserves_rotation_and_coded_properties(rotated_clip,
 
 
 def test_full_encode_command_keeps_fixed_settings_without_scale_or_retime(
+        monkeypatch, tmp_path):
+    src = make_clip(tmp_path / "src.mp4", audio=True, audio_bitrate="160k")
+    calls = []
+    monkeypatch.setattr(
+        encoder, "_run",
+        lambda args, what, on_progress=None: calls.append((args, what)))
+
+    encode_full(probe(src), crf=37, dest=tmp_path / "out.mkv", preset=4)
+
+    assert calls == [([
+        ffmpeg_command(), "-nostdin", "-hide_banner", "-loglevel",
+        "error", "-y",
+        "-noautorotate", "-i", str(src), "-map", "0:v:0",
+        "-vf", "format=yuv420p10le", "-c:v", "libsvtav1",
+        "-preset", "4", "-crf", "37", "-g", "300",
+        "-svtav1-params", "lp=3",
+        "-map", "0:a:0", "-c:a", "libopus", "-b:a", "96k",
+        "-sn", "-dn", "-f", "matroska", str(tmp_path / "out.mkv"),
+    ], "full encode crf=37")]
+
+
+def test_full_encode_halves_the_rate_for_a_thin_aac_source(
         monkeypatch, clip_with_audio, tmp_path):
     calls = []
     monkeypatch.setattr(
@@ -146,16 +169,38 @@ def test_full_encode_command_keeps_fixed_settings_without_scale_or_retime(
     encode_full(probe(clip_with_audio), crf=37, dest=tmp_path / "out.mkv",
                 preset=4)
 
-    assert calls == [([
-        ffmpeg_command(), "-nostdin", "-hide_banner", "-loglevel",
-        "error", "-y",
-        "-noautorotate", "-i", str(clip_with_audio), "-map", "0:v:0",
-        "-vf", "format=yuv420p10le", "-c:v", "libsvtav1",
-        "-preset", "4", "-crf", "37", "-g", "300",
-        "-svtav1-params", "lp=3",
-        "-map", "0:a:0", "-c:a", "libopus", "-b:a", "128k",
-        "-sn", "-dn", "-f", "matroska", str(tmp_path / "out.mkv"),
-    ], "full encode crf=37")]
+    args = calls[0][0]
+    assert args[args.index("-b:a") + 1] == "64k"
+
+
+def test_audio_bitrate_is_96k_unless_the_source_is_thin_aac():
+    def info(acodec, bitrate):
+        return SimpleNamespace(acodec=acodec, audio_bitrate=bitrate)
+
+    assert audio_bitrate_for(info("aac", 64_973)) == "64k"
+    assert audio_bitrate_for(info("aac", 96_339)) == "64k"
+    assert audio_bitrate_for(info("aac", 100_000)) == "96k"
+    assert audio_bitrate_for(info("aac", 128_000)) == "96k"
+    # Only AAC: another codec at the same rate says nothing about how much
+    # signal survived, so it gets the standard rate.
+    assert audio_bitrate_for(info("mp3", 64_000)) == "96k"
+    # Unknown rate -- Matroska sources report none -- takes the standard rate.
+    assert audio_bitrate_for(info("aac", None)) == "96k"
+
+
+def test_encode_full_honours_an_explicit_audio_bitrate(monkeypatch, tmp_path):
+    calls = []
+    info = SimpleNamespace(path=tmp_path / "src.mp4", has_audio=True,
+                           acodec="aac", audio_bitrate=64_000, rotation=0.0)
+    monkeypatch.setattr(
+        encoder, "_run",
+        lambda args, what, on_progress=None: calls.append((args, what)))
+
+    encode_full(info, crf=37, dest=tmp_path / "out.mkv", preset=4,
+                audio_bitrate="192k")
+
+    args = calls[0][0]
+    assert args[args.index("-b:a") + 1] == "192k"
 
 
 def test_full_encode_command_keeps_silent_branch_fixed(monkeypatch, tmp_path):

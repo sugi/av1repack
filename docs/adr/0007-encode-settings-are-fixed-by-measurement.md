@@ -15,7 +15,7 @@ constants in the code. The command line cannot change them.
 ```
 -c:v libsvtav1 -preset <6 or 4> -crf <searched> -g 300
 -pix_fmt yuv420p10le
--c:a libopus -b:a 128k
+-c:a libopus -b:a <96k, or 64k for a thin AAC source>
 ```
 
 Each was chosen by measuring, not by taste:

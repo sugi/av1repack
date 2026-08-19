@@ -28,6 +28,8 @@ class MediaInfo:
     has_audio: bool
     start_time: float = 0.0
     rotation: float = 0.0
+    acodec: str | None = None
+    audio_bitrate: int | None = None
 
     @property
     def pixels(self) -> int:
@@ -207,6 +209,26 @@ def _validate_cfr_cadence(path: Path, rate: Fraction,
         previous = current
 
 
+def _audio_settings(audio: list[dict]) -> tuple[str | None, int | None]:
+    """What the audio encode branches on: the source codec and its rate.
+
+    Both are advisory rather than validated, unlike everything above: only the
+    output bitrate depends on them, and Matroska reports no per-stream rate at
+    all, so an absent or unusable value has to mean "unknown" rather than a
+    rejected file.
+    """
+    if not audio:
+        return None, None
+    codec = audio[0].get("codec_name")
+    if not isinstance(codec, str) or not codec or codec == "N/A":
+        codec = None
+    try:
+        bitrate = int(audio[0].get("bit_rate"))
+    except (TypeError, ValueError):
+        return codec, None
+    return codec, bitrate if bitrate > 0 else None
+
+
 def probe(path: Path) -> MediaInfo:
     path = Path(path)
     if not path.exists():
@@ -215,7 +237,7 @@ def probe(path: Path) -> MediaInfo:
         "-show_entries",
         "format=duration:stream=index,codec_type,codec_name,width,height,"
         "r_frame_rate,avg_frame_rate,time_base,sample_aspect_ratio,start_time,"
-        "duration:"
+        "duration,bit_rate:"
         "stream_disposition:stream_side_data=rotation",
         "-of", "json", str(path),
     ], path)
@@ -260,12 +282,14 @@ def probe(path: Path) -> MediaInfo:
         container = {}
     duration = _duration(video, container, path)
     sar = _sar(video.get("sample_aspect_ratio"), path)
+    acodec, audio_bitrate = _audio_settings(audio)
     _validate_cfr_cadence(path, nominal_rate, time_base)
     return MediaInfo(path=path, vcodec=codec, width=width, height=height,
                      fps=float(nominal_rate),
                      duration=duration, sar=sar,
                      has_audio=bool(audio), start_time=start_time,
-                     rotation=rotation)
+                     rotation=rotation, acodec=acodec,
+                     audio_bitrate=audio_bitrate)
 
 
 def media_duration(path: Path) -> float:

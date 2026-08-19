@@ -28,13 +28,14 @@ def _run(args):
 
 
 def make_clip(dest: Path, size="320x240", fps=25, duration=2.0, codec="libx264",
-              audio=False, crf="23", sar=None, gop=None):
+              audio=False, crf="23", sar=None, gop=None, acodec="aac",
+              audio_bitrate="64k"):
     """Synthesize a small test clip. 320x240 is enough for libvmaf."""
     args = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
             "-f", "lavfi", "-i", f"testsrc2=size={size}:rate={fps}:duration={duration}"]
     if audio:
         args += ["-f", "lavfi", "-i", f"sine=frequency=440:duration={duration}",
-                 "-c:a", "aac", "-b:a", "64k"]
+                 "-c:a", acodec, "-b:a", audio_bitrate]
     if sar is not None:
         args += ["-vf", f"setsar={sar}"]
     args += ["-c:v", codec, "-crf", crf, "-pix_fmt", "yuv420p"]

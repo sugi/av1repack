@@ -15,6 +15,9 @@ from .ffprobe import MediaInfo
 from .toolchain import ffmpeg_command
 
 FOURK_PIXELS = 3840 * 2000
+AUDIO_BITRATE = "96k"
+THIN_AUDIO_BITRATE = "64k"
+THIN_AAC_BITS = 100_000
 OUTPUT_FORMATS = {
     ".mp4": "mp4",
     ".m4v": "mp4",
@@ -34,6 +37,20 @@ def output_format_for(path: Path) -> str:
     except KeyError as exc:
         raise EncodeError(
             f"unsupported AV1 output extension: {path.suffix}") from exc
+
+
+def audio_bitrate_for(info) -> str:
+    """Opus rate for a source, from what the source's own audio was given.
+
+    A 96k AAC has already lost what it lost; spending 96k of Opus on it buys
+    back nothing and costs bytes the video encode just saved. Only AAC is
+    judged this way, and only when the container reports a rate -- Matroska
+    reports none, and an unknown source takes the standard rate.
+    """
+    if (info.acodec == "aac" and info.audio_bitrate is not None
+            and info.audio_bitrate < THIN_AAC_BITS):
+        return THIN_AUDIO_BITRATE
+    return AUDIO_BITRATE
 
 
 def preset_for(width: int, height: int) -> int:
@@ -88,7 +105,7 @@ def _restore_rotation(rotation: float, dest: Path, output_format: str) -> None:
 
 
 def encode_full(info: MediaInfo, crf: int, dest: Path, preset: int,
-                audio_bitrate: str = "128k", *, lp: int = 3,
+                audio_bitrate: str | None = None, *, lp: int = 3,
                 reporter=None) -> Path:
     dest = Path(dest)
     output_format = output_format_for(dest)
@@ -99,7 +116,8 @@ def encode_full(info: MediaInfo, crf: int, dest: Path, preset: int,
             "-c:v", "libsvtav1", "-preset", str(preset), "-crf", str(crf),
             "-g", "300", "-svtav1-params", f"lp={lp}"]
     if info.has_audio:
-        args += ["-map", "0:a:0", "-c:a", "libopus", "-b:a", audio_bitrate]
+        rate = audio_bitrate or audio_bitrate_for(info)
+        args += ["-map", "0:a:0", "-c:a", "libopus", "-b:a", rate]
     else:
         args += ["-an"]
     args += ["-sn", "-dn", "-f", output_format, str(dest)]

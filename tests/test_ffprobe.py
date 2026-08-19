@@ -68,6 +68,25 @@ def test_probe_detects_audio(clip_with_audio):
     assert probe(clip_with_audio).has_audio is True
 
 
+def test_probe_reports_the_audio_codec_and_bitrate(clip_with_audio):
+    info = probe(clip_with_audio)
+    assert info.acodec == "aac"
+    assert info.audio_bitrate == pytest.approx(64_000, rel=0.15)
+
+
+def test_probe_leaves_the_audio_bitrate_unknown_when_absent(tmp_path):
+    # Matroska carries no per-stream bitrate, so the field is simply missing.
+    info = probe(make_clip(tmp_path / "audio.mkv", audio=True))
+    assert info.acodec == "aac"
+    assert info.audio_bitrate is None
+
+
+def test_probe_reports_no_audio_codec_for_a_silent_file(clip):
+    info = probe(clip)
+    assert info.acodec is None
+    assert info.audio_bitrate is None
+
+
 def test_probe_detects_av1(av1_clip):
     assert probe(av1_clip).vcodec == "av1"
 
