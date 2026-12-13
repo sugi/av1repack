@@ -12,7 +12,8 @@ generated: { by: claude/sonnet-5, at: 2026-08-20T21:15:00Z }
 A candidate outside that shape is recorded as `error` and left untouched. No
 extra video streams, no subtitle or data streams, and no video stream whose
 cadence cannot be normalized cheaply. A still-image `attached_pic` stream
-does not count as video.
+does not count as video, and a QuickTime timecode (`tmcd`) data track does
+not count as a stream at all: see below.
 
 The frame rate rule used to be absolute: any variable frame rate was
 rejected outright. It no longer is. `reference.py` already rewrites the
@@ -66,6 +67,18 @@ and the rate it was measured at named in the error.
   quantized CFR the scan accepts.
 - Files that are unambiguously AV1 already are classified from stream metadata
   alone and skipped before any of this, at one ffprobe.
+- A timecode track (`codec_type=data`, `codec_tag_string=tmcd`, the track
+  camera and editing exports add to MP4) is not content and is ignored by
+  both topology checks. ffprobe reports it with no `codec_name` at all, which
+  used to make the AV1 precheck fail with `invalid codec_name` before the
+  topology rule was ever reached. Nothing is lost by accepting it: the encode
+  still drops data streams (`-dn`), but the source's demuxer copies the
+  timecode onto the video stream's `timecode` tag, the encode keeps that tag,
+  and the MP4 muxer writes a new tmcd track from it. The rotation remux
+  passes `-dn` for the same reason, because the muxer cannot stream-copy a
+  tmcd track (`codec none`) but rebuilds it from the copied tag. Any other
+  data stream, such as GoPro telemetry or an Apple `mebx` metadata track, is
+  still rejected.
 - The strict check tolerates sub-tick rounding in nominal frame periods that
   do not land on an integer number of time-base ticks, and treats a period
   below one tick as unestablishable at the declared rate -- but, like any
