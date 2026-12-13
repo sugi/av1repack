@@ -102,6 +102,12 @@ def test_unambiguous_av1_returns_false_for_multiple_real_video_streams(
     assert is_unambiguous_av1(av1_then_h264_clip) is False
 
 
+def test_unambiguous_av1_ignores_a_timecode_track(timecode_clip,
+                                                  av1_timecode_clip):
+    assert is_unambiguous_av1(timecode_clip) is False
+    assert is_unambiguous_av1(av1_timecode_clip) is True
+
+
 def test_unambiguous_av1_translates_malformed_stream_metadata(monkeypatch,
                                                                tmp_path):
     path = tmp_path / "malformed-stream.mkv"
@@ -613,6 +619,27 @@ def test_probe_rejects_unsupported_content_streams(monkeypatch, tmp_path,
     path.touch()
     document = _probe_document()
     document["streams"].append(extra_stream)
+    monkeypatch.setattr(ffprobe, "_ffprobe", lambda args: json.dumps(document))
+
+    with pytest.raises(FfprobeError, match="unsupported stream topology"):
+        probe(path)
+
+
+def test_probe_accepts_a_timecode_track(timecode_clip):
+    info = probe(timecode_clip)
+
+    assert info.vcodec == "h264"
+    assert info.has_audio is True
+
+
+def test_probe_still_rejects_other_codecless_data_streams(monkeypatch,
+                                                          tmp_path):
+    path = tmp_path / "metadata-track.mp4"
+    path.touch()
+    document = _probe_document()
+    document["streams"].append({"index": 1, "codec_type": "data",
+                                "codec_tag_string": "mebx",
+                                "disposition": {"attached_pic": 0}})
     monkeypatch.setattr(ffprobe, "_ffprobe", lambda args: json.dumps(document))
 
     with pytest.raises(FfprobeError, match="unsupported stream topology"):

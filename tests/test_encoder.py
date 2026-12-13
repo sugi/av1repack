@@ -11,7 +11,7 @@ from av1repack.ffprobe import probe
 from av1repack.progress import Reporter
 from av1repack.reference import build_reference
 from av1repack.toolchain import ffmpeg_command, ffprobe_command
-from tests.conftest import make_clip
+from tests.conftest import make_clip, make_timecode_clip
 
 
 def test_preset_is_6_for_4k_and_4_below():
@@ -135,6 +135,22 @@ def test_encode_full_preserves_rotation_and_coded_properties(rotated_clip,
     assert got.sar == info.sar
     assert got.fps == pytest.approx(info.fps, abs=0.01)
     assert got.rotation == pytest.approx(info.rotation)
+
+
+def test_encode_full_keeps_the_timecode_of_a_rotated_mp4(tmp_path):
+    src = make_timecode_clip(tmp_path / "src.mp4", rotation=90)
+    info = probe(src)
+    out = encode_full(info, crf=45, dest=tmp_path / "out.mp4", preset=10)
+    streams = json.loads(subprocess.run(
+        [ffprobe_command(), "-v", "error", "-show_entries",
+         "stream=codec_type,codec_tag_string:stream_tags=timecode",
+         "-of", "json", str(out)],
+        check=True, capture_output=True, text=True).stdout)["streams"]
+    video = next(s for s in streams if s["codec_type"] == "video")
+
+    assert probe(out).rotation == pytest.approx(info.rotation)
+    assert video["tags"]["timecode"] == "01:00:00:00"
+    assert any(s.get("codec_tag_string") == "tmcd" for s in streams)
 
 
 def test_full_encode_command_keeps_fixed_settings_without_scale_or_retime(
