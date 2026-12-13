@@ -90,12 +90,16 @@ def _restore_rotation(rotation: float, dest: Path, output_format: str) -> None:
     unless the packets are copied, and `-metadata rotate=` is ignored. Letting
     ffmpeg autorotate instead would change the coded geometry that the
     reference clip and the VMAF pass were built from.
+
+    `-dn` because the only data stream an encode can carry is the timecode
+    track the MP4 muxer rebuilt itself, which it cannot copy (codec none) and
+    rebuilds again from the copied video stream's tag.
     """
     remuxed = dest.with_name(dest.name + ".rot")
     try:
         _run([ffmpeg_command(), "-nostdin", "-hide_banner", "-loglevel",
               "error", "-y", "-display_rotation:v:0", str(rotation),
-              "-i", str(dest), "-map", "0", "-c", "copy",
+              "-i", str(dest), "-map", "0", "-dn", "-c", "copy",
               "-f", output_format, str(remuxed)], "rotation remux")
     except BaseException:
         remuxed.unlink(missing_ok=True)

@@ -114,6 +114,37 @@ def rotated_clip(tmp_path):
     return dest
 
 
+def make_timecode_clip(dest: Path, codec="libx264", rotation=None):
+    """An MP4 whose muxer adds a QuickTime timecode (tmcd) data track, the way
+    camera and editing exports do. ffprobe reports that track with no
+    codec_name at all."""
+    args = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "testsrc2=size=160x120:rate=25:duration=1",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+            "-c:v", codec, "-pix_fmt", "yuv420p", "-c:a", "aac",
+            "-timecode", "01:00:00:00"]
+    if codec == "libsvtav1":
+        args += ["-preset", "12", "-crf", "50"]
+    _run([*args, str(dest)])
+    if rotation is not None:
+        rotated = dest.with_name("rotated-" + dest.name)
+        _run(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+              "-display_rotation:v:0", str(rotation), "-i", str(dest),
+              "-map", "0", "-dn", "-c", "copy", str(rotated)])
+        rotated.replace(dest)
+    return dest
+
+
+@pytest.fixture
+def timecode_clip(tmp_path):
+    return make_timecode_clip(tmp_path / "timecode.mp4")
+
+
+@pytest.fixture
+def av1_timecode_clip(tmp_path):
+    return make_timecode_clip(tmp_path / "timecode_av1.mp4", codec="libsvtav1")
+
+
 @pytest.fixture
 def sar_na_clip(tmp_path):
     dest = tmp_path / "sar_na.mkv"

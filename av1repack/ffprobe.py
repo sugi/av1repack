@@ -60,18 +60,28 @@ def _json(args: list[str], path: Path) -> dict:
     return data
 
 
+def _is_timecode_track(stream: dict) -> bool:
+    """A QuickTime timecode (tmcd) track: not content, since the MP4 muxer
+    rebuilds it from the video stream's timecode tag, which the encode keeps.
+    ffprobe reports it with no codec_name at all."""
+    return (stream.get("codec_type") == "data"
+            and stream.get("codec_tag_string") == "tmcd")
+
+
 def is_unambiguous_av1(path: Path) -> bool:
     path = Path(path)
     if not path.exists():
         raise FfprobeError(f"no such file: {path}")
     data = _json([
-        "-show_entries", "stream=codec_type,codec_name:stream_disposition",
+        "-show_entries",
+        "stream=codec_type,codec_name,codec_tag_string:stream_disposition",
         "-of", "json", str(path),
     ], path)
     streams = data.get("streams")
     if not isinstance(streams, list) or any(not isinstance(stream, dict)
                                             for stream in streams):
         raise FfprobeError(f"invalid stream metadata for {path}")
+    streams = [stream for stream in streams if not _is_timecode_track(stream)]
     if any(not isinstance(stream.get("codec_type"), str)
            or not stream["codec_type"] or stream["codec_type"] == "N/A"
            for stream in streams):
@@ -155,11 +165,12 @@ def _topology(streams: list[dict], path: Path) -> tuple[dict, list[dict]]:
     if any(not isinstance(stream.get("disposition", {}), dict)
            for stream in streams):
         raise FfprobeError(f"invalid stream disposition metadata for {path}")
-    videos = [stream for stream in streams if stream.get("codec_type") == "video"]
+    content = [stream for stream in streams if not _is_timecode_track(stream)]
+    videos = [stream for stream in content if stream.get("codec_type") == "video"]
     real_videos = [stream for stream in videos
                    if not stream.get("disposition", {}).get("attached_pic", 0)]
-    audio = [stream for stream in streams if stream.get("codec_type") == "audio"]
-    unsupported = [stream for stream in streams
+    audio = [stream for stream in content if stream.get("codec_type") == "audio"]
+    unsupported = [stream for stream in content
                    if stream.get("codec_type") not in {"video", "audio"}]
     if len(videos) != 1 or len(real_videos) != 1 or len(audio) > 1 or unsupported:
         layout = ", ".join(
@@ -363,7 +374,7 @@ def probe(path: Path) -> MediaInfo:
         "-show_entries",
         "format=duration:stream=index,codec_type,codec_name,width,height,"
         "r_frame_rate,time_base,sample_aspect_ratio,start_time,"
-        "duration,bit_rate:"
+        "duration,bit_rate,codec_tag_string:"
         "stream_disposition:stream_side_data=rotation",
         "-of", "json", str(path),
     ], path)
